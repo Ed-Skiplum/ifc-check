@@ -634,7 +634,7 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
         legende = [(kort[l], farge[l]) for l in labels]
     grupper = etasjegrupper(obj, reg) if obj is not None else None
     if grupper:
-        ordne_etter_geometri(grupper, tegner, labels, deler)
+        merk_geometri(grupper, tegner, labels, deler)
     # one frame for every per-storey panel of this PDF, both systems
     panelramme = (tegner.ramme(labels, {o["g"]: "#000000" for o in obj}, deler, BLIKK_ETASJE)
                   if obj is not None else None)
@@ -971,8 +971,8 @@ def forbered(reg, r, labels, cache: Path) -> None:
 
 
 # ================================================================ storeys: the model's own, exploded
-ETASJE_PLATE_MM = 200.0        # storeys within 20 cm of each other (any model) are one plate (edkjo 2026-11-03);
-                               # project override `rapport.etasje_plate_mm`
+ETASJE_PLATE_MM = 0.0          # only storeys at the same stated level (any model) share a plate: the data as
+                               # presented (edkjo 2026-11-03); project override `rapport.etasje_plate_mm`
 ETASJE_AVVIK_M = 3.0           # a plate whose geometry sits further than this from its level says so
 BLIKK_STABEL = 30.0            # degrees down onto the exploded stack: thin bands, so it stays tall enough to read
 NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
@@ -1163,16 +1163,13 @@ def legende_koder(liste, mine: set) -> str:
     return f'<div class="kodenokkel">{"".join(deler_)}</div>{fot}'
 
 
-def ordne_etter_geometri(grupper: list[dict], tegner, labels, deler) -> None:
-    """Order the plates by where their geometry is, not by the storey's stated level. Two plates that
-    share plan area are ordered by their top surfaces there (the highest point per 2 m cell, the
-    median difference over the shared cells): a roof covering lies above the ribs it covers even
-    where its slope runs lower than their ridge, and a cap above the hole it closes. Plates that do
-    not overlap in plan are ordered by their top, the 95th percentile of their objects' tops.
-    A plate whose geometry (its objects' 5th percentile bottom to 95th percentile top) does not
-    reach within ETASJE_AVVIK_M of its stated level says where its top is. Objects in no storey stay
-    at the bottom. In place."""
-    import functools
+def merk_geometri(grupper: list[dict], tegner, labels, deler) -> None:
+    """Mark where each plate's geometry is, without moving it. The plates stay in the order of their
+    stated levels, objects on the storey they are hosted in: the data as presented, a storey fault
+    included (edkjo 2026-11-03: «not a showoff of beautiful renderings, but a revealing of messy data
+    and poor spatial hierarchies»). A plate whose geometry (its objects' 5th percentile bottom to
+    95th percentile top) does not reach within ETASJE_AVVIK_M of its stated level says where its top
+    is. In place."""
     hoyde = tegner.hoyder(labels, deler)
     for g in grupper:
         bunn = sorted(hoyde[x][0] for x in g["g"] if x in hoyde)
@@ -1181,26 +1178,6 @@ def ordne_etter_geometri(grupper: list[dict], tegner, labels, deler) -> None:
         b = bunn[int(0.05 * len(bunn))] if bunn else None
         g["avvik_z"] = (g["z"] is not None and g["kote"] is not None
                         and not (b - ETASJE_AVVIK_M <= g["kote"] / 1000.0 <= g["z"] + ETASJE_AVVIK_M))
-        g["flate"] = tegner.toppflate(labels, deler, set(g["g"]))
-
-    def over(a, b) -> int:
-        ka, za = a["flate"]
-        kb, zb = b["flate"]
-        felles, ia, ib = np.intersect1d(ka, kb, return_indices=True)
-        if len(felles) >= 20:
-            d = float(np.median(za[ia] - zb[ib]))
-            if abs(d) > 0.05:
-                return 1 if d > 0 else -1
-        ta = a["z"] if a["z"] is not None else (a["kote"] or 0) / 1000.0
-        tb = b["z"] if b["z"] is not None else (b["kote"] or 0) / 1000.0
-        return (ta > tb) - (ta < tb)
-    uten = [g for g in grupper if g.get("uten")]
-    resten = [g for g in grupper if not g.get("uten")]
-    resten.sort(key=lambda g: g["z"] if g["z"] is not None else (g["kote"] or 0) / 1000.0)
-    resten.sort(key=functools.cmp_to_key(over))
-    for g in grupper:
-        g.pop("flate", None)
-    grupper[:] = uten + resten
     for i, g in enumerate(grupper):
         g["rang"] = i
 
