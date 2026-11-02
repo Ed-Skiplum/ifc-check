@@ -317,34 +317,53 @@ etiketter:
   ty_paritet: Paritet med modellrapporten
   ty_paritet_tekst: per modell og krav summerer typene til tallene i modellrapporten
   ty_utelatt_modell: Modell utenfor typerapporten
-  # The landscape dashboard report (bygg_landskap.py, `rapport: {format: landskap}`): the words of
-  # Inntun «Dashbord · Mottakskontroll» (nettside-studio i18n portal.inntun.mottak / dashbord).
+  # The landscape dashboard (bygg_landskap.py, `rapport: {format: landskap}`): the words of Inntun
+  # «Dashbord · Oversikt» (nettside-studio i18n portal.inntun.dashbord).
   dashbord_navn: Dashbord
   dashbord_alle_modeller: Alle modeller
-  dashbord_krav_oppfylt: Krav oppfylt
-  dashbord_klar_for: Klar for
-  dashbord_ingen_bruk: ingen bruksområder ennå
-  dashbord_ingen_klar: ingen klare
-  dashbord_mmi_frist: Neste MMI-frist
-  dashbord_ingen_frister: Ingen frister
-  dashbord_mot: Mot
-  dashbord_nye: nye
-  dashbord_nytt: nytt
-  dashbord_lukket: lukket
-  dashbord_ingen_forrige: ingen tidligere runde
-  dashbord_rapport: Rapport
   dashbord_runde: Runde
-  dashbord_side: Side
-  dashbord_oppfylt: oppfylt
-  dashbord_ny: Ny
-  dashbord_lukket_merke: Lukket
+  dashbord_typer: Typer
+  dashbord_uten_type: Uten type
+  dashbord_proxy: Proxy
+  dashbord_krav_oppfylt: Krav oppfylt
+  dashbord_krav_celler: krav × modell
+  dashbord_mottak: Mottak
+  dashbord_mottatt: mottatt
+  dashbord_terskel: terskel
+  dashbord_over_krav: Over krav
+  dashbord_folg_med: Følg med
+  dashbord_forekomster: Forekomster
+  dashbord_forekomster_smaa: forekomster
+  dashbord_modell: Modell
+  dashbord_ingen_bilde: Ingen bilde
+  dashbord_utvalg: Utvalg
+  dashbord_versjoner: Versjoner
+  dashbord_klassifisering: Klassifisering
+  dashbord_ns3451: NS 3451
+  dashbord_ns3457: NS 3457-8
+  dashbord_komponent: Komponent
+  dashbord_mmi: MMI
+  dashbord_fase: Fase
+  dashbord_krav: Krav
   dashbord_gruppe_krav: Prosjektkrav
-  dashbord_hva: Hva kravet sier
-  dashbord_mangler: Mangler
-  dashbord_avvik: Avvik
-  dashbord_verdi: Funnet verdi
-  dashbord_bruksomraade: Bruksområde
-  dashbord_gjelder_ikke: Gjelder ikke
+  dashbord_mmi_fase: MMI og fase
+  dashbord_noytral: nøytral
+  dashbord_etasjer: Etasjer
+  dashbord_etasje: Etasje
+  dashbord_kote: Kote
+  dashbord_liste: Liste
+  dashbord_avvik_smaa: avvik
+  dashbord_flest: Flest forekomster
+  dashbord_mangler_kode: Mangler kode
+  dashbord_mangler_verdi: mangler
+  dashbord_ovrige: Øvrige
+  dashbord_har_kode: av forekomstene har kode
+  dashbord_ifc_klasse: IFC-klasse
+  dashbord_type: Type
+  dashbord_antall: Antall
+  dashbord_verdier: verdier
+  dashbord_rader: rader
+  dashbord_tom: Ingen data
 
 # Moved from krav.yaml 2026-09-25: generic, so a standard-only run has them. A project may
 # override each key in krav.yaml.

@@ -276,33 +276,52 @@ etiketter:
   ty_paritet: Parity with the model report
   ty_paritet_tekst: "per model and requirement, the types sum to the model report's counts"
   ty_utelatt_modell: Model outside the type report
-  # The landscape dashboard report (bygg_landskap.py): Inntun «Dashbord · Mottakskontroll» words.
+  # The landscape dashboard (bygg_landskap.py): Inntun «Dashbord · Oversikt» words.
   dashbord_navn: Dashboard
   dashbord_alle_modeller: All models
-  dashbord_krav_oppfylt: Requirements met
-  dashbord_klar_for: Ready for
-  dashbord_ingen_bruk: no use cases yet
-  dashbord_ingen_klar: none ready
-  dashbord_mmi_frist: Next MMI deadline
-  dashbord_ingen_frister: No deadlines
-  dashbord_mot: Since
-  dashbord_nye: new
-  dashbord_nytt: new
-  dashbord_lukket: closed
-  dashbord_ingen_forrige: no previous round
-  dashbord_rapport: Report
   dashbord_runde: Round
-  dashbord_side: Page
-  dashbord_oppfylt: met
-  dashbord_ny: New
-  dashbord_lukket_merke: Closed
+  dashbord_typer: Types
+  dashbord_uten_type: Untyped
+  dashbord_proxy: Proxy
+  dashbord_krav_oppfylt: Requirements met
+  dashbord_krav_celler: requirement × model
+  dashbord_mottak: Receiving
+  dashbord_mottatt: received
+  dashbord_terskel: threshold
+  dashbord_over_krav: Over limit
+  dashbord_folg_med: Watch
+  dashbord_forekomster: Instances
+  dashbord_forekomster_smaa: instances
+  dashbord_modell: Model
+  dashbord_ingen_bilde: No picture
+  dashbord_utvalg: Selection
+  dashbord_versjoner: Versions
+  dashbord_klassifisering: Classification
+  dashbord_ns3451: NS 3451
+  dashbord_ns3457: NS 3457-8
+  dashbord_komponent: Component
+  dashbord_mmi: MMI
+  dashbord_fase: Phase
+  dashbord_krav: Requirements
   dashbord_gruppe_krav: Project requirements
-  dashbord_hva: What the requirement says
-  dashbord_mangler: Missing
-  dashbord_avvik: Invalid
-  dashbord_verdi: Value found
-  dashbord_bruksomraade: Use cases
-  dashbord_gjelder_ikke: Not applicable
+  dashbord_mmi_fase: MMI and phase
+  dashbord_noytral: neutral
+  dashbord_etasjer: Storeys
+  dashbord_etasje: Storey
+  dashbord_kote: Level
+  dashbord_liste: List
+  dashbord_avvik_smaa: deviations
+  dashbord_flest: Most instances
+  dashbord_mangler_kode: No code
+  dashbord_mangler_verdi: missing
+  dashbord_ovrige: Other
+  dashbord_har_kode: of instances have a code
+  dashbord_ifc_klasse: IFC class
+  dashbord_type: Type
+  dashbord_antall: Count
+  dashbord_verdier: values
+  dashbord_rader: rows
+  dashbord_tom: No data
 
 verdiktord:
   oppfylt: Fulfilled

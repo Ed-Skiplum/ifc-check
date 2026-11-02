@@ -2955,7 +2955,7 @@ def bygg(prosjekt: Path, runde: Path, cache: Path, ut: Path, ifc: Path | None = 
     # Run as a script this module is __main__; the landscape builder must read the same labels.
     sys.modules.setdefault("bygg_mottakskontroll", sys.modules[__name__])
     import bygg_landskap
-    skrevet_l, feil_l = bygg_landskap.bygg(R, reg, ut)
+    skrevet_l, feil_l = bygg_landskap.bygg(R, reg, ut, bd)
     skrevet += skrevet_l
     feil += feil_l
     xlsx = ut / f"{reg.prosjekt['kode']}_Mottakskontroll.xlsx"
