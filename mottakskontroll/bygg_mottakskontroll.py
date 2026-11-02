@@ -2905,6 +2905,10 @@ def bygg(prosjekt: Path, runde: Path, cache: Path, ut: Path, ifc: Path | None = 
         # is processed: geomdata.py (ifcopenshell.geom) is not run, so no etasjespenn.
         bd = blokkdata.kjør(prosjekt, runde, cache, ifc, ny=ny, valgte=rapporter, kun_standard=kun_standard)
         geo = {m: {} for m in rapporter}
+        # The dashboard's model pictures: each file tessellated once into the cache (bygg_landskap).
+        sys.modules.setdefault("bygg_mottakskontroll", sys.modules[__name__])
+        import bygg_landskap
+        bygg_landskap.forbered(reg, r, rapporter, cache)
         gamle = [m for m in rapporter if not bd[m].get("ett_sted")]
         if gamle:
             raise SystemExit(f"FEIL: blokkdata uten ett sted per krav: {', '.join(gamle)}")
@@ -2955,7 +2959,7 @@ def bygg(prosjekt: Path, runde: Path, cache: Path, ut: Path, ifc: Path | None = 
     # Run as a script this module is __main__; the landscape builder must read the same labels.
     sys.modules.setdefault("bygg_mottakskontroll", sys.modules[__name__])
     import bygg_landskap
-    skrevet_l, feil_l = bygg_landskap.bygg(R, reg, ut, bd)
+    skrevet_l, feil_l = bygg_landskap.bygg(R, reg, ut, bd, cache)
     skrevet += skrevet_l
     feil += feil_l
     xlsx = ut / f"{reg.prosjekt['kode']}_Mottakskontroll.xlsx"

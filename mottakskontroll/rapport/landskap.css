@@ -300,3 +300,26 @@ body {
 .lk .flest .spor { flex: 1 1 auto; height: 2.6mm; border-radius: 0.5mm; background: var(--lk-linje); }
 .lk .flest .spor i { display: block; height: 100%; border-radius: 0.5mm; background: var(--lk-blekk); }
 .lk .flest .tall { width: 12mm; flex: none; text-align: right; font-size: var(--mk-tekst-liten); }
+
+/* ---------------------------------------------------------------- the model's picture */
+.lk .modellbilde { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; }
+.lk .legende.lys { color: var(--lk-blekk-paa); opacity: 0.85; }
+
+/* ---------------------------------------------------------------- the NS 3451 / NS 3457-8 sheets:
+   the picture (3/5) beside the code table (2/5); the builder renders the picture for this box */
+.lk .kodeside { display: grid; min-height: 0; gap: var(--lk-luft); grid-template-columns: 3fr 2fr; }
+.lk .kodebilde-img { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; }
+.lk .kodekolonner { flex: 1 1 auto; min-height: 0; display: grid; gap: 4mm; align-content: start; }
+.lk .kodetabell td { padding-top: 0.45mm; padding-bottom: 0.45mm; }
+.lk .sw { display: inline-block; width: 3.2mm; height: 3.2mm; border-radius: 0.6mm; vertical-align: middle; }
+.lk .merke-utledet {
+  padding: 0 1.2mm;
+  border-radius: 99mm;
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  color: var(--lk-svak);
+  box-shadow: inset 0 0 0 0.25mm var(--lk-kant);
+  white-space: nowrap;
+}
+.lk .kodetabell td.tall { white-space: nowrap; }
+.lk .kodetabell .n { padding-left: 2.4mm; }

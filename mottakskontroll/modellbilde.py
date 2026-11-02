@@ -1,0 +1,223 @@
+"""A picture of a model, coloured per object: the dashboard's model tile and its NS 3451 / NS 3457-8
+pages (bygg_landskap.py).
+
+    masker(ifc, label, sha16, cache)      tessellate once per file: <cache>/maske/<label>_<sha16>.npz
+    tegn(sett, bredde_px, hoyde_px)       render offscreen to a PIL image
+
+Meshes come from ifcfast (`iter_meshes(unit="m")`, its `global_shift` added back), so every model
+lies in the same world frame and Revit's slabs and openings, which carry their position in the
+geometry rather than in ObjectPlacement, land where they are. The degenerate giant planes of
+ifcfast#66 are dropped by extent (a mesh far larger than the model's own elements). One file at a
+time; RIV (139 MB) peaked at 0.8 GB.
+
+The renderer is numpy alone, nothing to install and nothing to crash on Windows: a fixed iso-like
+orthographic view (from the south-east, 30° up), flat Lambert shading per triangle, a z-buffer
+filled by sampling each triangle at a few samples per pixel at twice the size, then downscaled.
+Only the objects given a colour are drawn (the counted set); the rest are left out.
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+VERSJON = 1         # the mesh file
+TEGNING = 2         # the picture: part of a cached picture's key
+AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
+HOYDE = 30.0        # degrees above the horizon
+OVERSAMPLE = 2
+TETTHET = 1.4       # samples per supersampled pixel of a triangle's projected area
+
+
+def maskefil(cache: Path, label: str, sha16: str) -> Path:
+    return cache / "maske" / f"{label}_{sha16}.npz"
+
+
+def masker(ifc: Path, label: str, sha16: str, cache: Path) -> Path:
+    """The model's meshes in world metres, cached by file hash: vertices relative to `origo` as
+    float32, faces, and per mesh its GlobalId and its range of faces."""
+    ut = maskefil(cache, label, sha16)
+    if ut.exists():
+        return ut
+    import ifcfast
+    m = ifcfast.open(str(ifc))
+    it = m.iter_meshes(unit="m")
+    origo = np.asarray(getattr(it, "global_shift", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0), float).reshape(3)
+    guider, vs, fs, utstrekning = [], [], [], []
+    nv = 0
+    for mesh in it:
+        V = np.asarray(mesh.vertices, np.float64).reshape(-1, 3)
+        F = np.asarray(mesh.faces, np.int64).reshape(-1, 3)
+        if not len(V) or not len(F):
+            continue
+        F = F[(F < len(V)).all(1)]
+        if not len(F):
+            continue
+        guider.append(mesh.guid)
+        vs.append(V.astype(np.float32))
+        fs.append((F + nv).astype(np.int32))
+        utstrekning.append(float((V.max(0) - V.min(0)).max()))
+        nv += len(V)
+    if not guider:
+        raise SystemExit(f"FEIL: {label}: ingen geometri i {ifc.name}")
+    # ifcfast#66: a degenerate plane spans far beyond the model; a real element (a 127 m roof) does not
+    grense = max(50.0, 10.0 * float(np.percentile(utstrekning, 99)))
+    behold = [i for i, e in enumerate(utstrekning) if e <= grense]
+    tri_fra = np.cumsum([0] + [len(fs[i]) for i in behold])
+    ut.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(ut, versjon=VERSJON, origo=origo, V=np.concatenate(vs),
+                        F=np.concatenate([fs[i] for i in behold]), tri_fra=tri_fra.astype(np.int64),
+                        guid=np.array([guider[i] for i in behold]), forkastet=len(guider) - len(behold))
+    return ut
+
+
+def les(sti: Path) -> dict:
+    with np.load(sti, allow_pickle=False) as z:
+        if int(z["versjon"]) != VERSJON:
+            raise SystemExit(f"FEIL: {sti.name} er fra en annen versjon av modellbilde.py, slett den")
+        return {k: z[k] for k in z.files}
+
+
+def _akser():
+    a, e = math.radians(AZIMUT), math.radians(HOYDE)
+    d = np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])   # towards the camera
+    r = np.cross([0.0, 0.0, 1.0], d)
+    r /= np.linalg.norm(r)
+    u = np.cross(d, r)
+    lys = d * 0.55 + np.array([0.0, 0.0, 1.0]) * 0.65 + r * 0.25
+    return r, u, d, lys / np.linalg.norm(lys)
+
+
+def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, hoyde: int,
+         bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0)):
+    """Render the given (meshes, colour per GlobalId) sets in one picture of bredde × hoyde px.
+    Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn."""
+    from PIL import Image
+    r, u, d, lys = _akser()
+    base = sett[0][0]["origo"]
+    deler = []
+    for mk, farge in sett:
+        guid = mk["guid"]
+        idx = np.array([i for i, g in enumerate(guid) if str(g) in farge], np.int64)
+        if not len(idx):
+            continue
+        fra, til = mk["tri_fra"][idx], mk["tri_fra"][idx + 1]
+        tri = np.concatenate([np.arange(a, b) for a, b in zip(fra, til)])
+        objekt = np.repeat(np.arange(len(idx)), til - fra)
+        rgb = np.array([farge[str(guid[i])] for i in idx], np.float32)
+        V = mk["V"].astype(np.float64) + (mk["origo"] - base)
+        deler.append((V, mk["F"][tri], rgb[objekt], objekt))
+    if not deler:
+        return None
+    # the view's frame: the objects' projected centres, the outer 1 % on each side left out, so a few
+    # long site lines or a stray element do not shrink the building to a dot (they run off the edge)
+    sentre = []
+    for V, F, _, objekt in deler:
+        P = V @ np.stack([r, u], 1)
+        c = P[F].mean(1)
+        n = np.bincount(objekt, minlength=objekt.max() + 1).astype(float)
+        sentre.append(np.stack([np.bincount(objekt, c[:, 0]), np.bincount(objekt, c[:, 1])], 1)[n > 0] / n[n > 0, None])
+    S = np.concatenate(sentre)
+    lo, hi = np.percentile(S, 1, 0), np.percentile(S, 99, 0)
+    pad = (hi - lo) * 0.18 + 1.0
+    lo, hi = lo - pad, hi + pad
+    B, H = bredde * OVERSAMPLE, hoyde * OVERSAMPLE
+    skala = min(B / (hi[0] - lo[0]), H / (hi[1] - lo[1]))
+    sx = (B - skala * (hi[0] - lo[0])) / 2 - skala * lo[0]
+    sy = (H - skala * (hi[1] - lo[1])) / 2 - skala * lo[1]
+    dybde = np.full(B * H, -np.inf, np.float32)
+    bilde = np.zeros((B * H, 3), np.float32)
+    rng = np.random.default_rng(7)
+    for V, F, rgb, _ in deler:
+        px = (V @ r * skala + sx).astype(np.float32)
+        py = (H - (V @ u * skala + sy)).astype(np.float32)
+        z = (V @ d).astype(np.float32)
+        for a in range(0, len(F), 400000):
+            f = F[a:a + 400000]
+            x0, x1, x2 = px[f[:, 0]], px[f[:, 1]], px[f[:, 2]]
+            y0, y1, y2 = py[f[:, 0]], py[f[:, 1]], py[f[:, 2]]
+            areal = 0.5 * np.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0))
+            n = np.cross(V[f[:, 1]] - V[f[:, 0]], V[f[:, 2]] - V[f[:, 0]])
+            ln = np.linalg.norm(n, axis=1)
+            ok = ln > 0
+            skygge = np.where(ok, 0.5 + 0.5 * np.abs((n @ lys) / np.where(ok, ln, 1)), 0.75).astype(np.float32)
+            farge = rgb[a:a + 400000] * skygge[:, None]
+            k = np.clip(np.floor(areal * TETTHET), 0, 2_000_000).astype(np.int64)
+            # a few million samples at a time, whatever the triangles' sizes
+            cs = np.cumsum(k)
+            start = 0
+            while start < len(f):
+                foran = int(cs[start - 1]) if start else 0
+                slutt = max(start + 1, int(np.searchsorted(cs, foran + 4_000_000, side="right")))
+                _samle(slice(start, slutt), k, (x0, x1, x2), (y0, y1, y2), z, f, farge, rng, B, H, dybde, bilde)
+                start = slutt
+    _tett(dybde.reshape(H, B), bilde.reshape(H, B, 3))
+    alfa = np.isfinite(dybde).astype(np.float32) * 255
+    rgba = np.concatenate([bilde.reshape(H, B, 3), alfa.reshape(H, B, 1)], 2).clip(0, 255).astype(np.uint8)
+    stort = Image.fromarray(rgba, "RGBA")
+    ut = Image.new("RGBA", (B, H), bakgrunn)
+    ut.alpha_composite(stort)
+    return ut.resize((bredde, hoyde), Image.LANCZOS)
+
+
+def hex_rgb(h: str) -> tuple[int, int, int]:
+    return int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)
+
+
+def _samle(sl, k, xs, ys, z, f, farge, rng, B, H, dybde, bilde) -> None:
+    """Sample the triangles `sl` of a chunk (their corners, centroid and k uniform points each) into
+    the z-buffer: the nearest sample per pixel wins."""
+    x0, x1, x2 = (x[sl] for x in xs)
+    y0, y1, y2 = (y[sl] for y in ys)
+    f, farge, k = f[sl], farge[sl], k[sl]
+    n = len(f)
+    # every triangle its centroid, one wider than a couple of pixels also its corners, and k
+    # uniform points inside
+    t = np.repeat(np.arange(n), k)
+    s1, s2 = rng.random(len(t), np.float32), rng.random(len(t), np.float32)
+    q = np.sqrt(s1)
+    stor = np.flatnonzero(k >= 3)
+    m = len(stor)
+    en, null, tredel = np.ones(m, np.float32), np.zeros(m, np.float32), np.full(n, 1 / 3, np.float32)
+    w0 = np.concatenate([1 - q, tredel, en, null, null])
+    w1 = np.concatenate([q * (1 - s2), tredel, null, en, null])
+    w2 = np.concatenate([q * s2, tredel, null, null, en])
+    t = np.concatenate([t, np.arange(n)] + [stor] * 3)
+    sx = w0 * x0[t] + w1 * x1[t] + w2 * x2[t]
+    sy = w0 * y0[t] + w1 * y1[t] + w2 * y2[t]
+    sz = w0 * z[f[t, 0]] + w1 * z[f[t, 1]] + w2 * z[f[t, 2]]
+    ix, iy = sx.astype(np.int64), sy.astype(np.int64)
+    inne = (ix >= 0) & (ix < B) & (iy >= 0) & (iy < H)
+    pix = iy[inne] * B + ix[inne]
+    sz, t = sz[inne].astype(np.float32), t[inne]
+    naer = sz > dybde[pix]
+    pix, sz, t = pix[naer], sz[naer], t[naer]
+    if not len(pix):
+        return
+    # the nearest sample per pixel: one sort on pixel, then depth (quantised into the low 31 bits)
+    lo, hi = float(sz.min()), float(sz.max())
+    dq = ((sz - lo) / ((hi - lo) or 1.0) * (2**31 - 1)).astype(np.int64)
+    o = np.argsort((pix << 31) | dq, kind="stable")
+    pix, sz, t = pix[o], sz[o], t[o]
+    siste = np.ones(len(pix), bool)
+    siste[:-1] = pix[1:] != pix[:-1]
+    pix, sz, t = pix[siste], sz[siste], t[siste]
+    dybde[pix] = sz
+    bilde[pix] = farge[t]
+
+
+def _tett(dybde, bilde, toleranse: float = 0.25, runder: int = 2) -> None:
+    """Close the sampling's pinholes in place: a pixel no sample of the nearest surface reached
+    shows what lies behind it (or nothing). Where all four neighbours are nearer than the pixel by
+    more than `toleranse` metres, it takes their mean colour and their nearest depth."""
+    for _ in range(runder):
+        nb = [np.roll(dybde, 1, 0), np.roll(dybde, -1, 0), np.roll(dybde, 1, 1), np.roll(dybde, -1, 1)]
+        laveste = np.minimum.reduce(nb)
+        hull = np.isfinite(laveste) & (dybde < laveste - toleranse)
+        hull[0, :] = hull[-1, :] = hull[:, 0] = hull[:, -1] = False
+        if not hull.any():
+            return
+        farge = sum(np.roll(bilde, sk, ax)[hull] for sk, ax in ((1, 0), (-1, 0), (1, 1), (-1, 1))) / 4
+        dybde[hull] = np.maximum.reduce(nb)[hull]
+        bilde[hull] = farge

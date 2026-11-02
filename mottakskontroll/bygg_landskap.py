@@ -35,11 +35,13 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
 
 import bygg_mottakskontroll as B
+import modellbilde as MB
 import stier
 
 CSS = stier.RAPPORT / "landskap.css"
@@ -166,11 +168,18 @@ def objekter(bd: dict, labels) -> list[dict] | None:
             # a reading is ["<block>", "s", status, location, values, …]; "e" entries are notes
             verdier = {x[0]: " · ".join(str(v) for v in (x[4] or [])) for x in o.get("b") or [] if x[1] == "s"}
             t = o.get("t")
-            ut.append({"m": l, "type": t[1] if t else "", "typet": bool(t), "klasse": o.get("k") or "",
+            ut.append({"m": l, "g": o["g"], "type": t[1] if t else "", "typeklasse": t[0] if t else "",
+                       "typet": bool(t), "klasse": o.get("k") or "",
                        "etasje": (o.get("s") or [""])[0] or "",
                        "systemkode": verdier.get("systemkode", ""), "funksjonskode": verdier.get("funksjonskode", ""),
                        "mmi": verdier.get("mmi", ""), "fase": verdier.get("fase", "")})
     return ut
+
+
+def deler_av(bd: dict, labels) -> dict[str, str]:
+    """The parts of an assembly drawn in the owner's place: part GlobalId -> owner GlobalId (the
+    per-object log's `deler`; their 3D is the owner's)."""
+    return {d["g"]: d["eier"] for l in labels for d in ((bd[l].get("per_objekt") or {}).get("deler") or [])}
 
 
 def felter(reg) -> list[tuple[str, str]]:
@@ -345,13 +354,17 @@ def nøkkeltall(R, reg, bd, krav, labels, modeller) -> str:
     return f'<section class="flis stripe">{deler}</section>'
 
 
-def modellflis(modeller) -> str:
+def modellflis(modeller, bilde: str | None, legende: list[tuple[str, str]]) -> str:
     hoved = max(modeller, key=lambda m: (m["lastet_opp"], m["label"]))
     andre = [m["kort"] for m in modeller if m is not hoved]
+    kropp = (f'<img class="modellbilde" src="{esc(bilde)}" alt="">' if bilde
+             else f'<div class="bilde">{esc(E("dashbord_ingen_bilde"))}</div>')
+    nokkel = ('<div class="legende lys">' + "".join(f'<span><i style="background:{f}"></i>{esc(t)}</span>'
+                                                    for t, f in legende) + "</div>") if bilde and legende else ""
     return (f'<section class="flis modell"><div class="caps lys">{esc(E("dashbord_modell"))}</div>'
             f'<div class="fil">{esc(hoved["fil"])} · {esc(hoved["versjon"])}</div>'
             + (f'<div class="andre">{esc(" · ".join(andre))}</div>' if andre else "")
-            + f'<div class="bilde">{esc(E("dashbord_ingen_bilde"))}</div></section>')
+            + kropp + nokkel + "</section>")
 
 
 def fordeling(par: list[tuple[str, int]], mangler_flagg: bool) -> str:
@@ -591,20 +604,39 @@ def dokument(tittel: str, kropp: str) -> str:
 """
 
 
-def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: str) -> str:
+def toppfelt(R: dict, omfang: str) -> str:
+    return (f'<header class="topp">{B.merke_svg()}<span class="prosjekt">{esc(R["prosjekt"]["navn"])}</span>'
+            f'<span class="modul">{esc(E("rapport_navn"))} · {esc(E("dashbord_navn"))}</span>'
+            f'<span class="omfang">{esc(omfang)}</span>'
+            f'<span class="meta">{esc(E("dashbord_runde"))} {esc(B.dato_no(R["dato"]))}</span></header>')
+
+
+def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: str, tegner) -> str:
+    """The board's sheet, then the NS 3451 and the NS 3457-8 sheet."""
     modeller = [m for m in R["modeller"] if m["label"] in labels]
     typer = typerader(bd, labels)
     obj = objekter(bd, labels)
     felt = felter(reg)
     kort = {m["label"]: m["kort"] for m in modeller}
-    topp = (f'<header class="topp">{B.merke_svg()}<span class="prosjekt">{esc(R["prosjekt"]["navn"])}</span>'
-            f'<span class="modul">{esc(E("rapport_navn"))} · {esc(E("dashbord_navn"))}</span>'
-            f'<span class="omfang">{esc(omfang)}</span>'
-            f'<span class="meta">{esc(E("dashbord_runde"))} {esc(B.dato_no(R["dato"]))}</span></header>')
-    fliser = [nøkkeltall(R, reg, bd, krav, labels, modeller), modellflis(modeller), egenskaper(obj, modeller, felt),
+    topp = toppfelt(R, omfang)
+    # the model tile's picture: neutral, or one colour per model on the board over several
+    deler = deler_av(bd, labels)
+    if obj is None:
+        bilde, legende = None, []
+    elif len(labels) == 1:
+        bilde, legende = tegner(labels, {o["g"]: NOYTRAL_MODELL for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK), []
+    else:
+        farge = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(labels)}
+        bilde = tegner(labels, {o["g"]: farge[o["m"]] for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK)
+        legende = [(kort[l], farge[l]) for l in labels]
+    fliser = [nøkkeltall(R, reg, bd, krav, labels, modeller), modellflis(modeller, bilde, legende),
+              egenskaper(obj, modeller, felt),
               versjoner(krav, modeller), klassifisering(typer), kravflis(krav, labels), mmi_flis(modeller, typer),
               forekomster(obj, felt, len(labels) > 1, kort), etasjer(modeller), flest(typer, kort)]
-    return f'<section class="side">{topp}<div class="tavle">{"".join(fliser)}</div></section>'
+    ark = [f'<section class="side">{topp}<div class="tavle">{"".join(fliser)}</div></section>']
+    for bid, tittel in (("systemkode", E("dashbord_ns3451")), ("funksjonskode", E("dashbord_ns3457"))):
+        ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
+    return "".join(ark)
 
 
 # ================================================================ checks and build
@@ -656,16 +688,22 @@ def overlop(html_sti: Path) -> list[str]:
     return json.loads(html_.unescape(funn.group(1)))
 
 
-def bygg(R: dict, reg, ut: Path, bd: dict) -> tuple[list[Path], list[str]]:
+def bygg(R: dict, reg, ut: Path, bd: dict, cache: Path) -> tuple[list[Path], list[str]]:
     """The dashboard PDFs of one round, when the project asks for them. Returns what was written and
     what failed; the caller fails the build on any failure."""
     if innstilling(reg) is None:
         return [], []
     krav = kravrader(R)
     kode = reg.prosjekt["kode"]
-    jobber = [(f"{kode}_Mottakskontroll_Dashbord", tavle(R, reg, bd, krav, R["labels"], E("dashbord_alle_modeller")))]
-    jobber += [(f"{kode}_Mottakskontroll_Dashbord_{m['kort']}", tavle(R, reg, bd, krav, [m["label"]], m["kort"]))
+    (ut / "html" / "bilder").mkdir(parents=True, exist_ok=True)
+    tegner = Tegner(R, cache, ut / "html" / "bilder")
+    jobber = [(f"{kode}_Mottakskontroll_Dashbord",
+               tavle(R, reg, bd, krav, R["labels"], E("dashbord_alle_modeller"), tegner))]
+    jobber += [(f"{kode}_Mottakskontroll_Dashbord_{m['kort']}", tavle(R, reg, bd, krav, [m["label"]], m["kort"], tegner))
                for m in R["modeller"]]
+    if tegner.uten:
+        print(f"ADVARSEL: ingen maskefil for {', '.join(sorted(tegner.uten))}: modellbildet står tomt "
+              "(kjør uten --kun-rendering én gang)")
     skrevet, feil = [], []
     import fitz
     for navn, side in jobber:
@@ -677,9 +715,197 @@ def bygg(R: dict, reg, ut: Path, bd: dict) -> tuple[list[Path], list[str]]:
             feil.append(f"{pdf.name} er låst (åpen i en leser); ny versjon ligger i {skrevet_pdf}")
         with fitz.open(str(skrevet_pdf)) as d:
             n, r = d.page_count, d[0].rect
-        print(f"{pdf.name}: {n} side, {r.width / 72 * 25.4:.0f} × {r.height / 72 * 25.4:.0f} mm")
-        if n != 1:
-            feil.append(f"{pdf.name}: {n} sider, tavla er ett ark")
+        print(f"{pdf.name}: {n} sider, {r.width / 72 * 25.4:.0f} × {r.height / 72 * 25.4:.0f} mm")
+        if n != 3:
+            feil.append(f"{pdf.name}: {n} sider, ventet tavla og to kodeark")
         feil += [f"{h.name}: overløp: {x}" for x in overlop(h)]
         skrevet += [h, pdf]
     return skrevet, feil
+
+
+# ================================================================ the pictures and the code sheets
+NOYTRAL_MODELL = "#d9d8c7"     # the model tile's objects on ink
+UKLASSIFISERT = "#a9aea4"      # an object with no code: neutral grey
+PAPIR_BLEKK = (19, 58, 49, 255)
+PAPIR_LYS = (246, 243, 234, 255)
+DPI = 150
+MODELLBILDE_MM = (2 * KOL + LUFT - 2 * FLIS_INN, 2 * RAD + LUFT - 2 * FLIS_INN - 14)
+KODEBILDE_MM = ((ARK_B - 2 * MARG - LUFT) * 0.6 - 2 * FLIS_INN, ARK_H - 2 * MARG - TOPP - LUFT - 2 * FLIS_INN - 8)
+# the code sheet's colours: sixteen distinct, then the golden angle at lower saturation
+PALETT = KATEGORI + ["#e0a63c", "#5f88b5", "#c26d8f", "#6b8f71", "#8c6d4f", "#2f7f86", "#b8a13a", "#7d5ba6"]
+
+
+def palett(i: int) -> str:
+    if i < len(PALETT):
+        return PALETT[i]
+    import colorsys
+    r, g, b = colorsys.hls_to_rgb((i * 0.618034) % 1.0, 0.6, 0.4)
+    return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
+
+
+def lysere(hex_: str, andel: float = 0.55) -> str:
+    r, g, b = MB.hex_rgb(hex_)
+    return "#" + "".join(f"{int(c + (255 - c) * andel):02x}" for c in (r, g, b))
+
+
+class Tegner:
+    """Renders a picture of the given models coloured per GlobalId, once: the PNG is cached under
+    <cache>/maske by the meshes it reads, the colours and the size, and copied beside the HTML."""
+
+    def __init__(self, R: dict, cache: Path, ut: Path):
+        self.sha = {m["label"]: m["sha16"] for m in R["modeller"]}
+        self.cache, self.ut, self.uten = cache, ut, set()
+        self._mk: dict[str, dict] = {}
+
+    def masker(self, label: str) -> dict | None:
+        if label not in self._mk:
+            f = MB.maskefil(self.cache, label, self.sha[label])
+            if not f.exists():
+                self.uten.add(label)
+                return None
+            self._mk[label] = MB.les(f)
+        return self._mk[label]
+
+    def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn) -> str | None:
+        import hashlib
+        import shutil
+        farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
+        sett = []
+        for l in labels:
+            mk = self.masker(l)
+            if mk is None:
+                return None
+            sett.append(mk)
+        b, h = (int(round(x / 25.4 * DPI)) for x in mm)
+        nokkel = hashlib.sha1(json.dumps([MB.VERSJON, MB.TEGNING, MB.AZIMUT, MB.HOYDE, [(l, self.sha[l]) for l in labels],
+                                          sorted(farge.items()), b, h, list(bakgrunn)]).encode()).hexdigest()[:16]
+        png = self.cache / "maske" / f"bilde_{nokkel}.png"
+        if not png.exists():
+            rgb = {g: MB.hex_rgb(f) for g, f in farge.items()}
+            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn)
+            if bilde is None:
+                return None
+            bilde.save(png)
+        shutil.copyfile(png, self.ut / png.name)
+        return f"bilder/{png.name}"
+
+
+def kodetabell(reg, bid: str) -> dict[str, str] | None:
+    """The code table the block names (`kodetabell`): code (upper case) -> name; None without one."""
+    b = next((x for x in reg.blokker if x["id"] == bid), None)
+    if not b or not b.get("kodetabell"):
+        return None
+    import yaml
+    rader = yaml.safe_load(stier.tabell_sti(b["kodetabell"], reg.rot).read_text(encoding="utf-8")) or []
+    return {str(x["kode"]).strip().upper(): str(x.get("navn") or "") for x in rader}
+
+
+def fra_typenavn(reg, navn: str) -> str | None:
+    """The component code a type name carries by the project's naming rule (forventet.typenavn
+    `monster`, «[Code]-[nn]»): the rule's first group where it has one, else the leading letters."""
+    monster = ((reg.forventet or {}).get("typenavn") or {}).get("monster")
+    if not monster or not navn:
+        return None
+    m = re.search(monster, navn.strip())
+    if not m:
+        return None
+    if m.groups():
+        return m.group(1)
+    lede = re.match(r"[A-Za-zÆØÅæøå]+", navn.strip())
+    return lede.group(0) if lede else None
+
+
+def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
+    """One classification system: the objects by the code they carry at the check's own location
+    (the block's reading), the code table's name beside it, and the model coloured by the same rows.
+    NS 3457-8 (`funksjonskode`) also takes the code from the type name where the object carries none,
+    marked as derived."""
+    if obj is None or bid not in {b["id"] for b in reg.blokker}:
+        return (f'<div class="kodeside"><section class="flis kodebilde"><div class="flis-hode"><h2 class="tittel">'
+                f'{esc(tittel)}</h2></div>{tom()}</section><section class="flis kodetabell">{tom()}</section></div>')
+    tabell = kodetabell(reg, bid)
+    rader: dict[tuple[str, str], dict] = {}
+    for o in obj:
+        kode, art = o[bid].strip(), "lest"
+        if not kode and bid == "funksjonskode":
+            d = fra_typenavn(reg, o["type"])
+            if d and (tabell is None or d.strip().upper() in tabell):
+                kode, art = d, "utledet"
+        if not kode:
+            art = "mangler"
+        elif art == "lest" and tabell is not None and kode.upper() not in tabell:
+            art = "ikke_i_tabell"
+        r = rader.setdefault((kode, art), {"kode": kode, "art": art, "n": 0, "typer": set(), "g": []})
+        r["n"] += 1
+        r["g"].append(o["g"])
+        if o["typet"]:
+            r["typer"].add((o["m"], o["typeklasse"], o["type"]))
+    # codes by their objects, a derived row right under the code it is derived as; then the codes
+    # outside the table, then no code
+    bak = {"ikke_i_tabell": 1, "mangler": 2}
+    per_kode = collections.Counter()
+    for r in rader.values():
+        if r["art"] in ("lest", "utledet"):
+            per_kode[r["kode"]] += r["n"]
+    liste = sorted(rader.values(), key=lambda r: (bak.get(r["art"], 0), -per_kode.get(r["kode"], r["n"]), r["kode"],
+                                                  r["art"] == "utledet", -r["n"]))
+    # colours: a code its own, its derived row a lighter tint of the same; outside the table orange,
+    # no code the neutral grey
+    kodefarge = {k: palett(i) for i, k in enumerate(dict.fromkeys(
+        r["kode"] for r in liste if r["art"] in ("lest", "utledet")))}
+    for r in liste:
+        r["farge"] = (kodefarge[r["kode"]] if r["art"] == "lest" else lysere(kodefarge[r["kode"]])
+                      if r["art"] == "utledet" else ORANSJE if r["art"] == "ikke_i_tabell" else UKLASSIFISERT)
+    farge = {g: r["farge"] for r in liste for g in r["g"]}
+    bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS)
+    total = sum(r["n"] for r in liste)
+
+    def navn(r):
+        if r["art"] == "mangler":
+            return f'<span class="flagg">{esc(E("dashbord_mangler_kode"))}</span>'
+        if r["art"] == "ikke_i_tabell":
+            return f'<span class="svak">{esc(E("ikke_i_tabellen"))}</span>'
+        tekst = esc((tabell or {}).get(r["kode"].upper(), ""))
+        return tekst + (f' <span class="merke-utledet">{esc(E("dashbord_utledet"))}</span>'
+                        if r["art"] == "utledet" else "")
+    # one column up to about 44 rows (the sheet's height), else the rows shared evenly over columns
+    antall = max(1, math.ceil(len(liste) / 44))
+    per_kolonne = max(1, math.ceil(len(liste) / antall))
+    kolonner = [liste[i:i + per_kolonne] for i in range(0, len(liste), per_kolonne)] or [[]]
+    hode = (f'<tr><th></th><th>{esc(E("kode"))}</th><th>{esc(E("navn"))}</th>'
+            f'<th class="n">{esc(E("objekter_kolonne"))}</th><th class="n">{esc(E("typer"))}</th></tr>')
+    tabeller = "".join(
+        f'<table><thead>{hode}</thead><tbody>' + "".join(
+            f'<tr><td><i class="sw" style="background:{r["farge"]}"></i></td>'
+            f'<td class="tall"><b>{esc(r["kode"]) if r["kode"] else "–"}</b></td><td>{navn(r)}</td>'
+            f'<td class="n tall">{n_(r["n"])}</td><td class="n tall">{n_(len(r["typer"]))}</td></tr>' for r in k)
+        + "</tbody></table>" for k in kolonner)
+    bildedel = (f'<img class="kodebilde-img" src="{esc(bilde)}" alt="">' if bilde
+                else f'<div class="tom svak">{esc(E("dashbord_ingen_bilde"))}</div>')
+    return (f'<div class="kodeside"><section class="flis kodebilde"><div class="flis-hode"><h2 class="tittel">'
+            f'{esc(tittel)}</h2><span class="svak tall">{n_(total)} {esc(E("dashbord_forekomster_smaa"))}</span></div>'
+            f'{bildedel}</section><section class="flis kodetabell"><div class="flis-hode"><h2 class="tittel">'
+            f'{esc(E("dashbord_koder"))}</h2><span class="svak tall">{n_(len(liste))}</span></div>'
+            f'<div class="kodekolonner" style="grid-template-columns:repeat({len(kolonner)},minmax(0,1fr))">'
+            f'{tabeller}</div></section></div>')
+
+
+def forbered(reg, r, labels, cache: Path) -> None:
+    """Tessellate each model once into the mesh cache (modellbilde.masker), one file at a time,
+    when the project asks for the dashboard. Stops before a file when the machine has under 3 GB
+    free: the largest KNM model peaked at 0.8 GB, its picture at 1.4 GB."""
+    if innstilling(reg) is None:
+        return
+    for l in labels:
+        sha = r.cfg[l]["sha16"]
+        if MB.maskefil(cache, l, sha).exists():
+            continue
+        try:
+            import psutil
+            fri = psutil.virtual_memory().available / 1e9
+        except ImportError:
+            fri = None
+        if fri is not None and fri < 3.0:
+            raise SystemExit(f"FEIL: {fri:.1f} GB ledig minne, under 3 GB: tesselerer ikke {l}")
+        print(f"Maske {l}: {r.ifc_sti(l).name}")
+        MB.masker(r.ifc_sti(l), l, sha, cache)

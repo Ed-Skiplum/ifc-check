@@ -364,6 +364,8 @@ etiketter:
   dashbord_verdier: verdier
   dashbord_rader: rader
   dashbord_tom: Ingen data
+  dashbord_koder: Koder
+  dashbord_utledet: utledet fra typenavn
 
 # Moved from krav.yaml 2026-09-25: generic, so a standard-only run has them. A project may
 # override each key in krav.yaml.

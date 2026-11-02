@@ -18,6 +18,7 @@ mottakskontroll/
   blokkdata.py              step 3: the blocks per object (run by the builder) -> <cache>/blokker/<dato>/
   bygg_mottakskontroll.py   step 4: beregnet.json, PDFs, workbook     -> <ut>/
   bygg_landskap.py          step 4, opt-in: the dashboard PDFs (`rapport`)     -> <ut>/
+  modellbilde.py            the dashboard's model pictures: meshes cached per file sha, offscreen render
   bygg_avvik.py             step 5: avvik workbooks per faggruppe     -> <ut>/
   bygg_typer.py             step 6: the type report, with `typerapport` -> <ut>/
   konfig.py                 merges standard/standard.yaml with the project config
@@ -113,7 +114,8 @@ the project config's directory. A bare name present in both places is an error.
 ## Landscape dashboard
 
 `rapport: {format: landskap}` in the project config adds the Inntun «Dashbord · Oversikt» board
-as print, one A3 landscape sheet per board, BESIDE the portrait reports (they do not change).
+as print, A3 landscape, BESIDE the portrait reports (they do not change). Each PDF is three sheets:
+the board, then NS 3451 and NS 3457-8.
 Rendered by `bygg_landskap.py` from what the round measured (`beregnet.json`, the block files);
 look in `rapport/landskap.css`, words in `standard.yaml` / `standard_en.yaml` (`dashbord_*`
 labels, `verdiktord`).
@@ -130,6 +132,21 @@ log, which `blokkdata.py` writes only when the project has `typerapport`; withou
 «Ingen data». Fields the register does not measure (Fase without a `fase` block) are left out.
 Etasjer without a storey register reads «ikke konfigurert». The build fails when anything on a
 sheet overflows its box.
+
+The NS 3451 and NS 3457-8 sheets: the counted objects by the code they carry at the check's own
+location (the `systemkode` / `funksjonskode` block's reading), the name from the block's
+`kodetabell`, objects and types per code, codes outside the table and objects with no code as
+their own rows; beside it the model coloured by the same rows (no code: neutral grey; outside the
+table: orange). For NS 3457-8 an object with no code takes the one its type name carries by
+`forventet.typenavn.monster` (the rule's first group, else the leading letters), when that code is
+in the table; such rows are marked derived and drawn in a lighter tint. The model tile shows the
+same picture, neutral, or one colour per model on the board over every model.
+
+Pictures: `modellbilde.py` tessellates each file with ifcfast (`iter_meshes(unit="m")`, world
+coordinates) into `<cache>/maske/<label>_<sha16>.npz` during a measuring run, one file at a time,
+and stops when under 3 GB is free; `--kun-rendering` reads the cache, and a model with no mesh file
+gets «Ingen bilde». Rendered offscreen with numpy (a fixed view from the south-east, 30° up), the
+PNGs cached beside the meshes by colours and size.
 
 ## Type report
 
