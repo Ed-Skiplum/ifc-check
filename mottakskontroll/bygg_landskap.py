@@ -631,6 +631,11 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
         bilde = tegner(labels, {o["g"]: farge[o["m"]] for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK)
         legende = [(kort[l], farge[l]) for l in labels]
     grupper = etasjegrupper(obj, reg) if obj is not None else None
+    if grupper:
+        ordne_etter_geometri(grupper, tegner.senter_z(labels, deler))
+    # one frame for every per-storey panel of this PDF, both systems
+    panelramme = (tegner.ramme(labels, {o["g"]: "#000000" for o in obj}, deler, BLIKK_ETASJE)
+                  if obj is not None else None)
     fliser = [nøkkeltall(R, reg, bd, krav, labels, modeller), modellflis(modeller, bilde, legende),
               egenskaper(obj, modeller, felt),
               versjoner(krav, modeller), klassifisering(typer), kravflis(krav, labels), mmi_flis(modeller, typer),
@@ -639,7 +644,7 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
     for bid, tittel in (("systemkode", E("dashbord_ns3451")), ("funksjonskode", E("dashbord_ns3457"))):
         ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
         ark += [f'<section class="side">{topp}{x}</section>'
-                for x in etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner)]
+                for x in etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, panelramme)]
     ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner)}</section>')
     return "".join(ark)
 
@@ -770,6 +775,21 @@ class Tegner:
                 return None
             self._mk[label] = MB.les(f)
         return self._mk[label]
+
+    def senter_z(self, labels, deler: dict[str, str]) -> dict[str, float]:
+        """Each object's centre height (m); an owner whose geometry is its parts gets theirs."""
+        ut: dict[str, float] = {}
+        for l in labels:
+            mk = self.masker(l)
+            if mk is not None:
+                ut.update(MB.senter_z(mk))
+        eier: dict[str, list] = {}
+        for d, e in deler.items():
+            if d in ut:
+                eier.setdefault(e, []).append(ut[d])
+        for e, zs in eier.items():
+            ut.setdefault(e, sum(zs) / len(zs))
+        return ut
 
     def ramme(self, labels, farge: dict[str, str], deler: dict[str, str], blikk: float):
         """One frame for several pictures of these models (MB.ramme)."""
@@ -944,7 +964,9 @@ def forbered(reg, r, labels, cache: Path) -> None:
 
 
 # ================================================================ storeys: the model's own, exploded
-ETASJE_TOLERANSE_MM = 50.0     # storeys of several models at one level, when the config sets no `naer_mm`
+ETASJE_PLATE_MM = 1000.0       # storeys within a metre of each other (any model) are one plate
+ETASJE_AVVIK_M = 3.0           # a plate whose geometry sits further than this from its level says so
+BLIKK_STABEL = 30.0            # degrees down onto the exploded stack: thin bands, so it stays tall enough to read
 NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
 ETASJEBILDE_MM = (ARK_B - 2 * MARG - 2 * FLIS_INN - 80, ARK_H - 2 * MARG - TOPP - LUFT - 2 * FLIS_INN - 14)
 
@@ -954,7 +976,7 @@ def etasjegrupper(obj: list[dict], reg) -> list[dict]:
     lowest first. Storeys of several models at the same level within the tolerance are one group;
     objects in no storey are their own group, below the rest. Each group: rank, names, level (mm),
     objects per model and their GlobalIds."""
-    tol = float(((reg.forventet or {}).get("etasjer") or {}).get("naer_mm") or ETASJE_TOLERANSE_MM)
+    tol = ETASJE_PLATE_MM
     nivaaer = sorted({(float(o["kote"]), o["etasje"]) for o in obj if o["etasje"] and o["kote"] is not None})
     klynger: list[dict] = []
     for kote, navn in nivaaer:
@@ -1025,7 +1047,7 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
     else:
         farge, legende = {o["g"]: NOYTRAL_ETASJE for o in obj}, ""
     rang = {g_: g["rang"] for g in grupper for g_ in g["g"]}
-    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang)
+    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang, blikk=BLIKK_STABEL)
     if not svar:
         return (f'<div class="etasjeside"><section class="flis">{tittel}'
                 f'<div class="tom svak">{esc(E("dashbord_ingen_bilde"))}</div></section></div>')
@@ -1047,7 +1069,8 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
         navn = " / ".join(g["navn"])
         linjer.append(f'<line x1="{x:.2f}" y1="{y:.2f}" x2="{b_mm + 2:.2f}" y2="{yl:.2f}"/>')
         tekster.append(f'<div class="etasjemerke" style="top:{yl:.2f}mm"><b class="{"svak" if g.get("uten") else ""}">'
-                       f'{esc(navn)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}</span></div>')
+                       f'{esc(navn)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}'
+                       f'{geometri_tekst(g)}</span></div>')
     svg = (f'<svg class="ledere" viewBox="0 0 {b_mm + 78:.2f} {h_mm:.2f}" style="width:{b_mm + 78:.2f}mm;'
            f'height:{h_mm:.2f}mm">{"".join(linjer)}</svg>')
     return (f'<div class="etasjeside"><section class="flis">{tittel}'
@@ -1058,12 +1081,12 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
 
 
 # ================================================================ a system per storey: small multiples
-BLIKK_ETASJE = 60.0      # degrees down onto each storey: steep enough to see into the rooms
+BLIKK_ETASJE = 42.0      # degrees down onto each storey: into the rooms, the walls still read
 PANEL_MAKS = 11          # panels on a sheet; the legend takes the twelfth cell of a 4 × 3 grid
 PANEL_KOL = 4
 
 
-def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner) -> list[str]:
+def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, ramme) -> list[str]:
     """One picture per storey (the exploded stack's storeys), only that storey's objects, coloured by
     the system's rows as on its sheet. One view and one plan scale for every panel of the system,
     the storeys in their order bottom to top; past eleven panels the rest go on the next sheet, the
@@ -1081,7 +1104,6 @@ def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner) -> 
     b_mm = (ARK_B - 2 * MARG - (PANEL_KOL - 1) * LUFT) / PANEL_KOL
     h_mm = (ARK_H - 2 * MARG - TOPP - LUFT - (rader - 1) * LUFT) / rader
     bilde_mm = (b_mm - 2 * FLIS_INN, h_mm - 2 * FLIS_INN - 9)
-    ramme = tegner.ramme(labels, farge, deler, BLIKK_ETASJE)
     tellelinje = (f'{n_(len(paneler))} {E("dashbord_etasjer").lower()}'
                   + (f' · {n_(tomme)} {E("dashbord_uten_objekter")}' if tomme else ""))
     ut = []
@@ -1096,7 +1118,8 @@ def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner) -> 
             kropp = (f'<img class="panelbilde" src="{esc(bilde)}" alt="" style="width:{bilde_mm[0]:.2f}mm;'
                      f'height:{bilde_mm[1]:.2f}mm">' if bilde else tom(E("dashbord_ingen_bilde")))
             celler.append(f'<section class="flis panel"><div class="panelhode"><b class="kutt">{esc(navn)}</b>'
-                          f'<span class="tall svak">{kote_tekst(g["kote"])} · {n_(len(g["g"]))}</span></div>{kropp}</section>')
+                          f'<span class="tall svak">{kote_tekst(g["kote"])} · {n_(len(g["g"]))}{geometri_tekst(g)}</span>'
+                          f'</div>{kropp}</section>')
         # the legend: the sheet's codes in the system sheet's order and colours, in the cells left over
         mine = {k for g in utvalg for k in g["g"]}
         rest = PANEL_KOL * rader - len(utvalg)
@@ -1130,3 +1153,24 @@ def legende_koder(liste, mine: set) -> str:
         deler_.append(f'<span><i class="sw" style="background:{UKLASSIFISERT}"></i>{esc(E("dashbord_mangler_kode"))}</span>')
     fot = f'<div class="fot svak">* {esc(E("dashbord_utledet"))}</div>' if utledet else ""
     return f'<div class="kodenokkel">{"".join(deler_)}</div>{fot}'
+
+
+def ordne_etter_geometri(grupper: list[dict], z: dict[str, float]) -> None:
+    """Order the plates by where their objects are (the median of the objects' centre heights from
+    the meshes), not by the storey's stated level, and note a plate whose geometry is further than
+    ETASJE_AVVIK_M from its level. Objects in no storey stay at the bottom. In place."""
+    for g in grupper:
+        h = [z[x] for x in g["g"] if x in z]
+        g["z"] = float(sorted(h)[len(h) // 2]) if h else None
+        g["avvik_z"] = (g["z"] is not None and g["kote"] is not None
+                        and abs(g["z"] - g["kote"] / 1000.0) > ETASJE_AVVIK_M)
+    uten = [g for g in grupper if g.get("uten")]
+    resten = sorted((g for g in grupper if not g.get("uten")),
+                    key=lambda g: (g["z"] if g["z"] is not None else (g["kote"] or 0) / 1000.0))
+    grupper[:] = uten + resten
+    for i, g in enumerate(grupper):
+        g["rang"] = i
+
+
+def geometri_tekst(g: dict) -> str:
+    return f' · {esc(E("dashbord_geometri_ved"))} {B.m_(g["z"] * 1000)}' if g.get("avvik_z") else ""

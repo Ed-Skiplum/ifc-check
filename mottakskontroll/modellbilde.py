@@ -23,10 +23,23 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 8         # the picture: part of a cached picture's key
+TEGNING = 10         # the picture: part of a cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
 OVERSAMPLE = 2
+# The frame is the building's core: the objects' projected centres between the KJERNE percentiles,
+# widened to the outermost 0.5 % only as far as UTVID of the core's width on each side (the
+# building's own perimeter), then padded a little. What lies further out (site pipes, a stray
+# object at the origin) runs off the edge rather than shrinking the building.
+KJERNE = 5.0
+UTVID = 0.5
+
+
+def kjerne(S):
+    lo, hi = np.percentile(S, KJERNE, 0), np.percentile(S, 100 - KJERNE, 0)
+    w = hi - lo
+    return (np.maximum(np.percentile(S, 0.5, 0), lo - UTVID * w),
+            np.minimum(np.percentile(S, 99.5, 0), hi + UTVID * w))
 TETTHET = 1.4       # samples per supersampled pixel of a triangle's projected area
 
 
@@ -96,11 +109,10 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn.
 
     With `rang` (GlobalId -> the rank of its storey, lowest 0) the picture is the exploded storey
-    view: every object lifted by its rank times one gap, so the storeys stand apart while their own
-    heights stay true. The gap is elastic, set by the plan rather than the storey heights: 0.3 of
-    the plan's extent, at most 1.2 plan extents shared over the ranks, at least 3 m, so a stack of
-    many thin storeys and one of a few tall ones both read; the frame fits whatever results. Returns (image, anchors) then, an anchor per rank: the right edge and
-    the middle height of its objects in the picture, in px.
+    view: the ranks are stacked in order, each one lifted until its whole band in the picture clears
+    the band of the rank below by a small margin, so every storey reads on its own. A storey keeps
+    its own geometry; only the gaps are made, and the frame scales the whole stack to fit. Returns (image, anchors) then, an
+    anchor per rank: the right edge and the middle height of its objects in the picture, in px.
 
     `blikk` replaces the view's elevation (degrees); `ramme` (from `ramme()`) replaces the picture's
     own frame, so several pictures share one view and one scale."""
@@ -123,16 +135,27 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     if not deler:
         return None
     if rang is not None:
-        xy = np.concatenate([V[F[::max(1, len(F) // 300000)]].reshape(-1, 3)[:, :2] for V, F, *_ in deler])
-        plan = float((np.percentile(xy, 99, 0) - np.percentile(xy, 1, 0)).max())
-        n_rang = len({int(x) for *_, nivaa in deler for x in np.unique(nivaa)})
-        # elastic: a quarter of the plan between two storeys, less when there are many, so the
-        # whole stack stays within about 1.2 plan widths of height
-        gap = max(3.0, min(0.3 * plan, 1.2 * plan / max(n_rang, 1)))
+        # each rank's band IN THE PICTURE (screen height, 2-98 % of its vertices, walls and plan depth
+        # included), then each rank lifted so its band clears the band of the rank below by a margin:
+        # the storeys come apart in the drawing, not only in z. A lift of dz raises a band by dz·cos(el).
+        rangene = sorted({int(x) for *_, nivaa in deler for x in np.unique(nivaa)})
+        baand = {}
+        for k in rangene:
+            y = np.concatenate([(V[F[nivaa == k][::max(1, int((nivaa == k).sum()) // 200000)]].reshape(-1, 3) @ u)
+                                for V, F, _, _, nivaa in deler if (nivaa == k).any()])
+            baand[k] = (float(np.percentile(y, 2)), float(np.percentile(y, 98)))
+        cos_e = float(u[2])
+        margin = 0.04 * max(b - a for a, b in baand.values())
+        loft_rang = np.zeros(max(rangene) + 1)
+        topp = None
+        for k in rangene:
+            a, b = baand[k]
+            loft_rang[k] = 0.0 if topp is None else max(0.0, (topp + margin - a) / cos_e)
+            topp = b + loft_rang[k] * cos_e
         for del_ in deler:
             V, F, _, _, nivaa = del_
             loft = np.zeros(len(V))
-            loft[F.ravel()] = np.repeat(nivaa * gap, 3)
+            loft[F.ravel()] = np.repeat(loft_rang[nivaa], 3)
             del_[0] = V + np.stack([np.zeros(len(V)), np.zeros(len(V)), loft], 1)
     # the view's frame: the objects' projected centres, the outer 1 % on each side left out, so a few
     # long site lines or a stray element do not shrink the building to a dot (they run off the edge)
@@ -146,12 +169,12 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
             for k in np.unique(nivaa):
                 sentre_rang.append(np.median(c[nivaa == k], 0))
     S = np.concatenate(sentre)
-    lo, hi = np.percentile(S, 1, 0), np.percentile(S, 99, 0)
+    lo, hi = kjerne(S)
     # the storey stack keeps every storey's core in frame, however few objects it holds
     if sentre_rang:
         R_ = np.stack(sentre_rang)
         lo, hi = np.minimum(lo, R_.min(0)), np.maximum(hi, R_.max(0))
-    pad = (hi - lo) * (0.26 if rang is not None else 0.18) + 1.0
+    pad = (hi - lo) * (0.12 if rang is not None else 0.04) + 1.0
     lo, hi = lo - pad, hi + pad
     if ramme is not None:
         lo, hi = np.asarray(ramme[0], float), np.asarray(ramme[1], float)
@@ -272,8 +295,8 @@ def _tett(dybde, bilde, toleranse: float = 0.25, runder: int = 2) -> None:
 
 
 def ramme(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tuple[list[float], list[float]]:
-    """The frame a picture of these (meshes, colour per GlobalId) sets takes in the view: the outer
-    1 % of the objects' projected centres left out, padded as `tegn` pads. For several pictures at
+    """The frame a picture of these (meshes, colour per GlobalId) sets takes in the view: the core
+    of the objects' projected centres (KJERNE), padded as `tegn` pads. For several pictures at
     one scale (the per-storey panels): frame them all once, draw each with it."""
     r, u, _, _ = _akser(blikk)
     base = sett[0][0]["origo"]
@@ -289,6 +312,38 @@ def ramme(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tuple[li
             f = mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]]
             S.append(P[f[::max(1, len(f) // 64)]].reshape(-1, 2).mean(0))
     S = np.array(S)
-    lo, hi = np.percentile(S, 1, 0), np.percentile(S, 99, 0)
-    pad = (hi - lo) * 0.18 + 1.0
+    lo, hi = kjerne(S)
+    pad = (hi - lo) * 0.04 + 1.0
     return (lo - pad).tolist(), (hi + pad).tolist()
+
+
+def senter_z(mk: dict) -> dict[str, float]:
+    """Each mesh's centre height in world metres, by GlobalId."""
+    ut = {}
+    Vz = mk["V"][:, 2].astype(np.float64) + float(mk["origo"][2])
+    for i, g in enumerate(mk["guid"]):
+        f = mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]]
+        if len(f):
+            ut[str(g)] = float(Vz[f[::max(1, len(f) // 64)]].mean())
+    return ut
+
+
+def utenfor(sett: list[tuple[dict, dict]], ramme_, blikk: float | None = None) -> list[str]:
+    """The GlobalIds whose projected centre falls outside a frame (for the report)."""
+    r, u, _, _ = _akser(blikk)
+    base = sett[0][0]["origo"]
+    lo, hi = np.asarray(ramme_[0]), np.asarray(ramme_[1])
+    ut = []
+    for mk, farge in sett:
+        V = mk["V"].astype(np.float64) + (mk["origo"] - base)
+        P = V @ np.stack([r, u], 1)
+        for i, g in enumerate(mk["guid"]):
+            if str(g) not in farge:
+                continue
+            f = mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]]
+            if not len(f):
+                continue
+            c = P[f[::max(1, len(f) // 64)]].reshape(-1, 2).mean(0)
+            if (c < lo).any() or (c > hi).any():
+                ut.append(str(g))
+    return ut

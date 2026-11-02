@@ -133,15 +133,20 @@ log, which `blokkdata.py` writes only when the project has `typerapport`; withou
 Etasjer compares the storey register where `forventet.etasjer` has one; without it the tile lists
 the models' own storeys (each object's containing IfcBuildingStorey, from the per-object log),
 top first, with level and count. The per-storey sheets after each NS sheet are small multiples: one picture per storey (the same
-storeys as the stack), only that storey's objects, coloured as on the NS sheet, one view (60° down,
-from the south-east) and one plan scale for all; four columns, at most eleven panels and the legend
+storeys as the stack), only that storey's objects, coloured as on the NS sheet, one view (42° down,
+from the south-east) and one frame for every panel of the PDF, both systems; four columns, at most eleven panels and the legend
 on a sheet, more storeys go on the next sheet. Storeys of the models with no counted object are left
-out and counted. The Etasjer sheet draws them as an exploded stack: the objects
-grouped by storey, each storey lifted by an elastic gap (0.3 of the plan, at most 1.2 plans shared
-over the storeys, at least 3 m; the storey heights stay true), labelled with name, level and
-count. On the board over every model, storeys of several models within `forventet.etasjer.naer_mm`
-of each other, else 50 mm, are one storey, coloured by model; objects in no storey are a group of
-their own at the bottom. The build fails when anything on a sheet overflows its box.
+out and counted. The Etasjer sheet draws them as an exploded stack (30° down): the
+objects grouped by storey into plates, storeys within 1 m of each other (any model) one plate with
+all their names, ordered by where their geometry is (the median of the objects' centre heights),
+not by the level the storey states; each plate lifted until its band in the picture clears the one
+below, the whole stack scaled to fit. A plate whose geometry is more than 3 m from its level says
+«geometri ved <z>». Parts of an assembly are drawn as their owner. Objects in no storey are a plate
+of their own at the bottom. On the board over every model the plates are coloured by model.
+
+Every picture frames the building's core: the objects' centres between 5 and 95 %, widened towards
+the outermost 0.5 % by at most half the core's width, padded a little; what lies further out runs
+off the edge. The build fails when anything on a sheet overflows its box.
 
 The NS 3451 and NS 3457-8 sheets: the counted objects by the code they carry at the check's own
 location (the `systemkode` / `funksjonskode` block's reading), the name from the block's
