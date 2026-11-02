@@ -1004,6 +1004,7 @@ def etasjegrupper(obj: list[dict], reg) -> list[dict]:
     if uten:
         grupper.insert(0, {"rang": 0, "navn": [E("dashbord_uten_etasje")], "kote": None, "uten": True,
                            "per": collections.Counter(), "g": []})
+    flere = len({o["m"] for o in obj}) > 1
     for o in obj:
         if not o["etasje"] or o["kote"] is None:
             g = grupper[0]
@@ -1013,7 +1014,26 @@ def etasjegrupper(obj: list[dict], reg) -> list[dict]:
             g = grupper[i + forskyv]
         g["per"][o["m"]] += 1
         g["g"].append(o["g"])
+        if flere and o["etasje"]:
+            # which model each storey name comes from (edkjo 2026-11-03: label what belongs to what model)
+            ms = g.setdefault("navn_m", {}).setdefault(o["etasje"], [])
+            k = B.kort_label(o["m"], reg)
+            if k not in ms:
+                ms.append(k)
     return grupper
+
+
+def etasjenavn(g: dict) -> str:
+    """The plate's storey names as plain text, each with the models it comes from on a shared board."""
+    nm = g.get("navn_m") or {}
+    return " / ".join(f'{n} ({", ".join(nm[n])})' if nm.get(n) else n for n in g["navn"])
+
+
+def etasjenavn_html(g: dict) -> str:
+    """The plate's storey names, each followed by its models as a tag on a shared board."""
+    nm = g.get("navn_m") or {}
+    return " / ".join(esc(n) + (f' <span class="mtag">{esc(" · ".join(nm[n]))}</span>' if nm.get(n) else "")
+                      for n in g["navn"])
 
 
 def kote_tekst(mm) -> str:
@@ -1031,9 +1051,9 @@ def egne_etasjer(grupper: list[dict] | None, flere: bool, kort: dict) -> str:
     fm = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(kort)}
     rader = []
     for g in reversed(grupper):     # top storey first, as the stack reads
-        navn = " / ".join(g["navn"])
+        navn = etasjenavn(g)
         # one line a storey: merged names are cut here and written out on the Storeys sheet
-        rader.append(f'<tr><td class="kutt" title="{esc(navn)}"><b class="{"svak" if g.get("uten") else ""}">{esc(navn)}</b></td>'
+        rader.append(f'<tr><td class="kutt" title="{esc(navn)}"><b class="{"svak" if g.get("uten") else ""}">{etasjenavn_html(g)}</b></td>'
                      f'<td class="n tall">{kote_tekst(g["kote"])}</td>'
                      + (f'<td class="modeller">{"".join(f'<i class="sw" style="background:{fm[m]}" title="{esc(kort[m])}"></i>' for m in kort if m in g["per"])}</td>' if flere else "")
                      + f'<td class="n tall">{n_(sum(g["per"].values()))}</td></tr>')
@@ -1074,10 +1094,9 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
         plass = [max(3.0 + i * steg, y - over) for i, y in enumerate(plass)]
     linjer, tekster = [], []
     for (y, x, g), yl in zip(merker, plass):
-        navn = " / ".join(g["navn"])
         linjer.append(f'<line x1="{x:.2f}" y1="{y:.2f}" x2="{b_mm + 2:.2f}" y2="{yl:.2f}"/>')
         tekster.append(f'<div class="etasjemerke" style="top:{yl:.2f}mm"><b class="{"svak" if g.get("uten") else ""}">'
-                       f'{esc(navn)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}'
+                       f'{etasjenavn_html(g)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}'
                        f'{geometri_tekst(g)}</span></div>')
     svg = (f'<svg class="ledere" viewBox="0 0 {b_mm + 78:.2f} {h_mm:.2f}" style="width:{b_mm + 78:.2f}mm;'
            f'height:{h_mm:.2f}mm">{"".join(linjer)}</svg>')
@@ -1122,10 +1141,9 @@ def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, ram
             mine = set(g["g"])
             bilde = tegner(labels, {k: v for k, v in farge.items() if k in mine}, deler, bilde_mm, PAPIR_LYS,
                            blikk=BLIKK_ETASJE, ramme=ramme)
-            navn = " / ".join(g["navn"])
             kropp = (f'<img class="panelbilde" src="{esc(bilde)}" alt="" style="width:{bilde_mm[0]:.2f}mm;'
                      f'height:{bilde_mm[1]:.2f}mm">' if bilde else tom(E("dashbord_ingen_bilde")))
-            celler.append(f'<section class="flis panel"><div class="panelhode"><b class="kutt">{esc(navn)}</b>'
+            celler.append(f'<section class="flis panel"><div class="panelhode"><b class="kutt" title="{esc(etasjenavn(g))}">{etasjenavn_html(g)}</b>'
                           f'<span class="tall svak">{kote_tekst(g["kote"])} · {n_(len(g["g"]))}{geometri_tekst(g)}</span>'
                           f'</div>{kropp}</section>')
         # the legend: the sheet's codes in the system sheet's order and colours, in the cells left over

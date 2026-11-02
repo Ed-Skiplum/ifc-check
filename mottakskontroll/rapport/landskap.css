@@ -357,3 +357,7 @@ body {
   font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-mini); }
 .lk .kodenokkel span { display: inline-flex; align-items: center; gap: 1mm; white-space: nowrap; }
 .lk .kodenokkel .sw { width: 2.6mm; height: 2.6mm; }
+
+/* the model(s) a storey name comes from, on a shared board (edkjo 2026-11-03) */
+.mtag { font-family: var(--lk-skrift-tall); font-weight: 400; font-size: .78em;
+        color: var(--lk-svak); letter-spacing: .02em; white-space: nowrap; }
