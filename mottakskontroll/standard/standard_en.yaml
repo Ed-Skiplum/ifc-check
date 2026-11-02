@@ -322,6 +322,7 @@ etiketter:
   dashbord_verdier: values
   dashbord_rader: rows
   dashbord_tom: No data
+  dashbord_uten_etasje: Not in a storey
   dashbord_koder: Codes
   dashbord_utledet: derived from type name
 

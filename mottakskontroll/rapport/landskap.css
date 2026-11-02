@@ -323,3 +323,24 @@ body {
 }
 .lk .kodetabell td.tall { white-space: nowrap; }
 .lk .kodetabell .n { padding-left: 2.4mm; }
+
+/* ---------------------------------------------------------------- the Storeys sheet: the exploded stack,
+   its labels in a column on the right; sizes in mm from the builder (ETASJEBILDE_MM) */
+.lk .etasjeside { display: grid; min-height: 0; }
+.lk .stabel { position: relative; flex: none; }
+.lk .stabel img { position: absolute; left: 0; top: 0; }
+.lk .ledere { position: absolute; left: 0; top: 0; overflow: visible; }
+.lk .ledere line { stroke: var(--lk-svak); stroke-width: 0.15; opacity: 0.7; }
+.lk .merker { position: absolute; top: 0; right: 0; }
+.lk .etasjemerke { position: absolute; left: 0; right: 0; transform: translateY(-50%); display: flex; flex-direction: column; line-height: 1.15; }
+.lk .etasjemerke b { font-size: var(--mk-tekst); font-weight: 700; overflow-wrap: anywhere; }
+.lk .etasjemerke .tall { font-size: var(--mk-tekst-mini); color: var(--lk-svak); }
+.lk .etasjeliste td { padding-top: 0.35mm; padding-bottom: 0.35mm; }
+.lk .etasjeliste { table-layout: fixed; font-size: var(--mk-tekst-mini); }
+.lk .etasjeliste th:nth-child(2), .lk .etasjeliste td:nth-child(2) { width: 13mm; }
+.lk .etasjeliste td.tall { white-space: nowrap; }
+.lk .etasjeliste th:last-child, .lk .etasjeliste td:last-child { width: 11mm; }
+.lk .kutt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lk .etasjeliste td.modeller { white-space: nowrap; }
+.lk .etasjeliste td.modeller .sw { width: 2.4mm; height: 2.4mm; margin-right: 0.6mm; }
+.lk .etasjeliste td.modeller, .lk .etasjeliste th:nth-child(3) { padding-left: 1.6mm; }

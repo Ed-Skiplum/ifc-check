@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 2         # the picture: part of a cached picture's key
+TEGNING = 7         # the picture: part of a cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
 OVERSAMPLE = 2
@@ -90,9 +90,16 @@ def _akser():
 
 
 def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, hoyde: int,
-         bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0)):
+         bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0), rang: dict[str, int] | None = None):
     """Render the given (meshes, colour per GlobalId) sets in one picture of bredde × hoyde px.
-    Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn."""
+    Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn.
+
+    With `rang` (GlobalId -> the rank of its storey, lowest 0) the picture is the exploded storey
+    view: every object lifted by its rank times one gap, so the storeys stand apart while their own
+    heights stay true. The gap is elastic, set by the plan rather than the storey heights: 0.3 of
+    the plan's extent, at most 1.2 plan extents shared over the ranks, at least 3 m, so a stack of
+    many thin storeys and one of a few tall ones both read; the frame fits whatever results. Returns (image, anchors) then, an anchor per rank: the right edge and
+    the middle height of its objects in the picture, in px."""
     from PIL import Image
     r, u, d, lys = _akser()
     base = sett[0][0]["origo"]
@@ -107,20 +114,40 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
         objekt = np.repeat(np.arange(len(idx)), til - fra)
         rgb = np.array([farge[str(guid[i])] for i in idx], np.float32)
         V = mk["V"].astype(np.float64) + (mk["origo"] - base)
-        deler.append((V, mk["F"][tri], rgb[objekt], objekt))
+        nivaa = (np.array([rang.get(str(guid[i]), 0) for i in idx], np.int64)[objekt] if rang is not None else None)
+        deler.append([V, mk["F"][tri], rgb[objekt], objekt, nivaa])
     if not deler:
         return None
+    if rang is not None:
+        xy = np.concatenate([V[F[::max(1, len(F) // 300000)]].reshape(-1, 3)[:, :2] for V, F, *_ in deler])
+        plan = float((np.percentile(xy, 99, 0) - np.percentile(xy, 1, 0)).max())
+        n_rang = len({int(x) for *_, nivaa in deler for x in np.unique(nivaa)})
+        # elastic: a quarter of the plan between two storeys, less when there are many, so the
+        # whole stack stays within about 1.2 plan widths of height
+        gap = max(3.0, min(0.3 * plan, 1.2 * plan / max(n_rang, 1)))
+        for del_ in deler:
+            V, F, _, _, nivaa = del_
+            loft = np.zeros(len(V))
+            loft[F.ravel()] = np.repeat(nivaa * gap, 3)
+            del_[0] = V + np.stack([np.zeros(len(V)), np.zeros(len(V)), loft], 1)
     # the view's frame: the objects' projected centres, the outer 1 % on each side left out, so a few
     # long site lines or a stray element do not shrink the building to a dot (they run off the edge)
-    sentre = []
-    for V, F, _, objekt in deler:
+    sentre, sentre_rang = [], []
+    for V, F, _, objekt, nivaa in deler:
         P = V @ np.stack([r, u], 1)
         c = P[F].mean(1)
         n = np.bincount(objekt, minlength=objekt.max() + 1).astype(float)
         sentre.append(np.stack([np.bincount(objekt, c[:, 0]), np.bincount(objekt, c[:, 1])], 1)[n > 0] / n[n > 0, None])
+        if nivaa is not None:
+            for k in np.unique(nivaa):
+                sentre_rang.append(np.median(c[nivaa == k], 0))
     S = np.concatenate(sentre)
     lo, hi = np.percentile(S, 1, 0), np.percentile(S, 99, 0)
-    pad = (hi - lo) * 0.18 + 1.0
+    # the storey stack keeps every storey's core in frame, however few objects it holds
+    if sentre_rang:
+        R_ = np.stack(sentre_rang)
+        lo, hi = np.minimum(lo, R_.min(0)), np.maximum(hi, R_.max(0))
+    pad = (hi - lo) * (0.26 if rang is not None else 0.18) + 1.0
     lo, hi = lo - pad, hi + pad
     B, H = bredde * OVERSAMPLE, hoyde * OVERSAMPLE
     skala = min(B / (hi[0] - lo[0]), H / (hi[1] - lo[1]))
@@ -129,7 +156,7 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     dybde = np.full(B * H, -np.inf, np.float32)
     bilde = np.zeros((B * H, 3), np.float32)
     rng = np.random.default_rng(7)
-    for V, F, rgb, _ in deler:
+    for V, F, rgb, _, _ in deler:
         px = (V @ r * skala + sx).astype(np.float32)
         py = (H - (V @ u * skala + sy)).astype(np.float32)
         z = (V @ d).astype(np.float32)
@@ -158,7 +185,22 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     stort = Image.fromarray(rgba, "RGBA")
     ut = Image.new("RGBA", (B, H), bakgrunn)
     ut.alpha_composite(stort)
-    return ut.resize((bredde, hoyde), Image.LANCZOS)
+    ut = ut.resize((bredde, hoyde), Image.LANCZOS)
+    if rang is None:
+        return ut
+    ankre: dict[int, tuple[float, float]] = {}
+    for n in sorted({int(x) for *_, nivaa in deler for x in np.unique(nivaa)}):
+        xs, ys = [], []
+        for V, F, _, _, nivaa in deler:
+            f = F[nivaa == n]
+            if not len(f):
+                continue
+            c = V[f[::max(1, len(f) // 100000)]].mean(1)
+            xs.append(c @ r * skala + sx)
+            ys.append(H - (c @ u * skala + sy))
+        x, y = np.concatenate(xs), np.concatenate(ys)
+        ankre[n] = (float(np.percentile(x, 98)) / OVERSAMPLE, float(np.median(y)) / OVERSAMPLE)
+    return ut, ankre
 
 
 def hex_rgb(h: str) -> tuple[int, int, int]:

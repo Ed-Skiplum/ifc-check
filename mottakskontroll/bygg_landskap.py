@@ -171,6 +171,7 @@ def objekter(bd: dict, labels) -> list[dict] | None:
             ut.append({"m": l, "g": o["g"], "type": t[1] if t else "", "typeklasse": t[0] if t else "",
                        "typet": bool(t), "klasse": o.get("k") or "",
                        "etasje": (o.get("s") or [""])[0] or "",
+                       "kote": (o.get("s") or [None, None])[1],
                        "systemkode": verdier.get("systemkode", ""), "funksjonskode": verdier.get("funksjonskode", ""),
                        "mmi": verdier.get("mmi", ""), "fase": verdier.get("fase", "")})
     return ut
@@ -356,13 +357,13 @@ def nøkkeltall(R, reg, bd, krav, labels, modeller) -> str:
 
 def modellflis(modeller, bilde: str | None, legende: list[tuple[str, str]]) -> str:
     hoved = max(modeller, key=lambda m: (m["lastet_opp"], m["label"]))
-    andre = [m["kort"] for m in modeller if m is not hoved]
+    andre = []
     kropp = (f'<img class="modellbilde" src="{esc(bilde)}" alt="">' if bilde
              else f'<div class="bilde">{esc(E("dashbord_ingen_bilde"))}</div>')
     nokkel = ('<div class="legende lys">' + "".join(f'<span><i style="background:{f}"></i>{esc(t)}</span>'
                                                     for t, f in legende) + "</div>") if bilde and legende else ""
     return (f'<section class="flis modell"><div class="caps lys">{esc(E("dashbord_modell"))}</div>'
-            f'<div class="fil">{esc(hoved["fil"])} · {esc(hoved["versjon"])}</div>'
+            f'<div class="fil">{esc(E("dashbord_alle_modeller") if len(modeller) > 1 else hoved["fil"] + " · " + hoved["versjon"])}</div>'
             + (f'<div class="andre">{esc(" · ".join(andre))}</div>' if andre else "")
             + kropp + nokkel + "</section>")
 
@@ -542,12 +543,12 @@ def forekomster(obj, felt, flere_modeller: bool, kort: dict) -> str:
             f'<table><thead><tr>{hode}</tr></thead><tbody>{"".join(kropp)}</tbody></table>{fot}</section>')
 
 
-def etasjer(modeller) -> str:
-    """The storey register against each model (the site's per-model rows); not configured: says so."""
+def etasjer(modeller, grupper: list[dict] | None, kort: dict) -> str:
+    """The storey register against each model (the site's per-model rows) where one is configured;
+    else the models' own storeys, as the exploded view on the Storeys sheet groups them."""
     konf = [m for m in modeller if (m.get("etasjematrise") or {}).get("konfigurert")]
     if not konf:
-        return (f'<section class="flis etasjer"><div class="flis-hode"><h2 class="tittel">'
-                f'{esc(E("dashbord_etasjer"))}</h2></div>{tom(B.VERDIKT_ORD["ikke_konfigurert"])}</section>')
+        return egne_etasjer(grupper, len(modeller) > 1, kort)
     register: dict[str, float | None] = {}
     for m in konf:
         for r in m["etasjematrise"]["rader"]:
@@ -629,13 +630,15 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
         farge = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(labels)}
         bilde = tegner(labels, {o["g"]: farge[o["m"]] for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK)
         legende = [(kort[l], farge[l]) for l in labels]
+    grupper = etasjegrupper(obj, reg) if obj is not None else None
     fliser = [nøkkeltall(R, reg, bd, krav, labels, modeller), modellflis(modeller, bilde, legende),
               egenskaper(obj, modeller, felt),
               versjoner(krav, modeller), klassifisering(typer), kravflis(krav, labels), mmi_flis(modeller, typer),
-              forekomster(obj, felt, len(labels) > 1, kort), etasjer(modeller), flest(typer, kort)]
+              forekomster(obj, felt, len(labels) > 1, kort), etasjer(modeller, grupper, kort), flest(typer, kort)]
     ark = [f'<section class="side">{topp}<div class="tavle">{"".join(fliser)}</div></section>']
     for bid, tittel in (("systemkode", E("dashbord_ns3451")), ("funksjonskode", E("dashbord_ns3457"))):
         ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
+    ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner)}</section>')
     return "".join(ark)
 
 
@@ -651,7 +654,7 @@ window.addEventListener('load', function () {
   });
   document.querySelectorAll('.lk .flis *').forEach(function (e) {
     var cs = getComputedStyle(e);
-    if (cs.display === 'inline' || cs.display === 'none' || e.closest('.tm')) return;
+    if (cs.display === 'inline' || cs.display === 'none' || e.closest('.tm') || e.closest('.kutt')) return;
     if (e.scrollWidth > e.clientWidth + 1) {
       ut.push((e.className || e.tagName) + ' | ' + (e.textContent || '').trim().slice(0, 60) +
               ' | ' + e.scrollWidth + ' > ' + e.clientWidth);
@@ -716,8 +719,8 @@ def bygg(R: dict, reg, ut: Path, bd: dict, cache: Path) -> tuple[list[Path], lis
         with fitz.open(str(skrevet_pdf)) as d:
             n, r = d.page_count, d[0].rect
         print(f"{pdf.name}: {n} sider, {r.width / 72 * 25.4:.0f} × {r.height / 72 * 25.4:.0f} mm")
-        if n != 3:
-            feil.append(f"{pdf.name}: {n} sider, ventet tavla og to kodeark")
+        if n != 4:
+            feil.append(f"{pdf.name}: {n} sider, ventet tavla, to kodeark og etasjearket")
         feil += [f"{h.name}: overløp: {x}" for x in overlop(h)]
         skrevet += [h, pdf]
     return skrevet, feil
@@ -766,7 +769,8 @@ class Tegner:
             self._mk[label] = MB.les(f)
         return self._mk[label]
 
-    def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn) -> str | None:
+    def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn,
+                 rang: dict[str, int] | None = None):
         import hashlib
         import shutil
         farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
@@ -777,17 +781,26 @@ class Tegner:
                 return None
             sett.append(mk)
         b, h = (int(round(x / 25.4 * DPI)) for x in mm)
+        if rang is not None:
+            rang = {**rang, **{d: rang[e] for d, e in deler.items() if e in rang}}
         nokkel = hashlib.sha1(json.dumps([MB.VERSJON, MB.TEGNING, MB.AZIMUT, MB.HOYDE, [(l, self.sha[l]) for l in labels],
-                                          sorted(farge.items()), b, h, list(bakgrunn)]).encode()).hexdigest()[:16]
+                                          sorted(farge.items()), b, h, list(bakgrunn),
+                                          sorted((rang or {}).items())]).encode()).hexdigest()[:16]
         png = self.cache / "maske" / f"bilde_{nokkel}.png"
-        if not png.exists():
+        anker = png.with_suffix(".json")
+        if not png.exists() or (rang is not None and not anker.exists()):
             rgb = {g: MB.hex_rgb(f) for g, f in farge.items()}
-            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn)
+            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn, rang)
             if bilde is None:
                 return None
+            if rang is not None:
+                bilde, ankre = bilde
+                anker.write_text(json.dumps({str(k): v for k, v in ankre.items()}), encoding="utf-8")
             bilde.save(png)
         shutil.copyfile(png, self.ut / png.name)
-        return f"bilder/{png.name}"
+        if rang is None:
+            return f"bilder/{png.name}"
+        return f"bilder/{png.name}", {int(k): v for k, v in json.loads(anker.read_text(encoding="utf-8")).items()}
 
 
 def kodetabell(reg, bid: str) -> dict[str, str] | None:
@@ -909,3 +922,117 @@ def forbered(reg, r, labels, cache: Path) -> None:
             raise SystemExit(f"FEIL: {fri:.1f} GB ledig minne, under 3 GB: tesselerer ikke {l}")
         print(f"Maske {l}: {r.ifc_sti(l).name}")
         MB.masker(r.ifc_sti(l), l, sha, cache)
+
+
+# ================================================================ storeys: the model's own, exploded
+ETASJE_TOLERANSE_MM = 50.0     # storeys of several models at one level, when the config sets no `naer_mm`
+NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
+ETASJEBILDE_MM = (ARK_B - 2 * MARG - 2 * FLIS_INN - 80, ARK_H - 2 * MARG - TOPP - LUFT - 2 * FLIS_INN - 14)
+
+
+def etasjegrupper(obj: list[dict], reg) -> list[dict]:
+    """The model's own storeys (each object's containing IfcBuildingStorey, from the per-object log),
+    lowest first. Storeys of several models at the same level within the tolerance are one group;
+    objects in no storey are their own group, below the rest. Each group: rank, names, level (mm),
+    objects per model and their GlobalIds."""
+    tol = float(((reg.forventet or {}).get("etasjer") or {}).get("naer_mm") or ETASJE_TOLERANSE_MM)
+    nivaaer = sorted({(float(o["kote"]), o["etasje"]) for o in obj if o["etasje"] and o["kote"] is not None})
+    klynger: list[dict] = []
+    for kote, navn in nivaaer:
+        if klynger and kote - klynger[-1]["kote"] <= tol:
+            if navn not in klynger[-1]["navn"]:
+                klynger[-1]["navn"].append(navn)
+        else:
+            klynger.append({"kote": kote, "navn": [navn]})
+    hvor = {}
+    for i, k in enumerate(klynger):
+        for navn in k["navn"]:
+            hvor.setdefault(navn, []).append((k["kote"], i))
+    uten = [o for o in obj if not o["etasje"] or o["kote"] is None]
+    forskyv = 1 if uten else 0
+    grupper = [{"rang": i + forskyv, "navn": k["navn"], "kote": k["kote"], "per": collections.Counter(), "g": []}
+               for i, k in enumerate(klynger)]
+    if uten:
+        grupper.insert(0, {"rang": 0, "navn": [E("dashbord_uten_etasje")], "kote": None, "uten": True,
+                           "per": collections.Counter(), "g": []})
+    for o in obj:
+        if not o["etasje"] or o["kote"] is None:
+            g = grupper[0]
+        else:
+            kote = float(o["kote"])
+            i = min(hvor[o["etasje"]], key=lambda x: abs(x[0] - kote))[1]
+            g = grupper[i + forskyv]
+        g["per"][o["m"]] += 1
+        g["g"].append(o["g"])
+    return grupper
+
+
+def kote_tekst(mm) -> str:
+    return "–" if mm is None else B.m_(mm)
+
+
+def egne_etasjer(grupper: list[dict] | None, flere: bool, kort: dict) -> str:
+    if not grupper:
+        return (f'<section class="flis etasjer"><div class="flis-hode"><h2 class="tittel">'
+                f'{esc(E("dashbord_etasjer"))}</h2></div>{tom()}</section>')
+    hode = (f'<th>{esc(E("dashbord_etasje"))}</th><th class="n">{esc(E("dashbord_kote"))}</th>'
+            + (f'<th>{esc(E("dashbord_modell"))}</th>' if flere else "")
+            + f'<th class="n">{esc(E("dashbord_antall"))}</th>')
+    # the models as swatches in the board's discipline colours (the model tile's key)
+    fm = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(kort)}
+    rader = []
+    for g in reversed(grupper):     # top storey first, as the stack reads
+        navn = " / ".join(g["navn"])
+        # one line a storey: merged names are cut here and written out on the Storeys sheet
+        rader.append(f'<tr><td class="kutt" title="{esc(navn)}"><b class="{"svak" if g.get("uten") else ""}">{esc(navn)}</b></td>'
+                     f'<td class="n tall">{kote_tekst(g["kote"])}</td>'
+                     + (f'<td class="modeller">{"".join(f'<i class="sw" style="background:{fm[m]}" title="{esc(kort[m])}"></i>' for m in kort if m in g["per"])}</td>' if flere else "")
+                     + f'<td class="n tall">{n_(sum(g["per"].values()))}</td></tr>')
+    return (f'<section class="flis etasjer"><div class="flis-hode"><h2 class="tittel">{esc(E("dashbord_etasjer"))}'
+            f'</h2><span class="svak tall">{n_(sum(1 for g in grupper if not g.get("uten")))}</span></div>'
+            f'<table class="etasjeliste"><thead><tr>{hode}</tr></thead><tbody>{"".join(rader)}</tbody></table></section>')
+
+
+def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
+    """The exploded storey view on its own sheet: the stack, each storey labelled in a column on the
+    right with its name and level, a hairline from the label to its storey."""
+    tittel = f'<div class="flis-hode"><h2 class="tittel">{esc(E("dashbord_etasjer"))}</h2></div>'
+    if not grupper:
+        return f'<div class="etasjeside"><section class="flis">{tittel}{tom()}</section></div>'
+    if len(labels) > 1:
+        fm = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(labels)}
+        farge = {o["g"]: fm[o["m"]] for o in obj}
+        legende = "".join(f'<span><i style="background:{fm[l]}"></i>{esc(kort[l])}</span>' for l in labels)
+    else:
+        farge, legende = {o["g"]: NOYTRAL_ETASJE for o in obj}, ""
+    rang = {g_: g["rang"] for g in grupper for g_ in g["g"]}
+    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang)
+    if not svar:
+        return (f'<div class="etasjeside"><section class="flis">{tittel}'
+                f'<div class="tom svak">{esc(E("dashbord_ingen_bilde"))}</div></section></div>')
+    bilde, ankre = svar
+    b_mm, h_mm = ETASJEBILDE_MM
+    px_mm = 25.4 / DPI
+    # labels in the right column at their storey's height, pushed apart where they would touch
+    # top storey first: the labels keep the stack's order, each as near its storey's height as it fits
+    merker = [(ankre[g["rang"]][1] * px_mm, ankre[g["rang"]][0] * px_mm, g) for g in reversed(grupper)
+              if g["rang"] in ankre]
+    plass, steg = [], 7.0
+    for y, _, _ in merker:
+        plass.append(max(y, plass[-1] + steg) if plass else max(y, 3.0))
+    over = (plass[-1] - (h_mm - 4)) if plass else 0
+    if over > 0:
+        plass = [max(3.0 + i * steg, y - over) for i, y in enumerate(plass)]
+    linjer, tekster = [], []
+    for (y, x, g), yl in zip(merker, plass):
+        navn = " / ".join(g["navn"])
+        linjer.append(f'<line x1="{x:.2f}" y1="{y:.2f}" x2="{b_mm + 2:.2f}" y2="{yl:.2f}"/>')
+        tekster.append(f'<div class="etasjemerke" style="top:{yl:.2f}mm"><b class="{"svak" if g.get("uten") else ""}">'
+                       f'{esc(navn)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}</span></div>')
+    svg = (f'<svg class="ledere" viewBox="0 0 {b_mm + 78:.2f} {h_mm:.2f}" style="width:{b_mm + 78:.2f}mm;'
+           f'height:{h_mm:.2f}mm">{"".join(linjer)}</svg>')
+    return (f'<div class="etasjeside"><section class="flis">{tittel}'
+            f'<div class="stabel" style="width:{b_mm + 78:.2f}mm;height:{h_mm:.2f}mm">'
+            f'<img src="{esc(bilde)}" alt="" style="width:{b_mm:.2f}mm;height:{h_mm:.2f}mm">{svg}'
+            f'<div class="merker" style="left:{b_mm + 3:.2f}mm">{"".join(tekster)}</div></div>'
+            + (f'<div class="legende">{legende}</div>' if legende else "") + '</section></div>')

@@ -114,8 +114,8 @@ the project config's directory. A bare name present in both places is an error.
 ## Landscape dashboard
 
 `rapport: {format: landskap}` in the project config adds the Inntun «Dashbord · Oversikt» board
-as print, A3 landscape, BESIDE the portrait reports (they do not change). Each PDF is three sheets:
-the board, then NS 3451 and NS 3457-8.
+as print, A3 landscape, BESIDE the portrait reports (they do not change). Each PDF is four sheets:
+the board, NS 3451, NS 3457-8 and Etasjer.
 Rendered by `bygg_landskap.py` from what the round measured (`beregnet.json`, the block files);
 look in `rapport/landskap.css`, words in `standard.yaml` / `standard_en.yaml` (`dashbord_*`
 labels, `verdiktord`).
@@ -130,8 +130,14 @@ Mottak); the model, Utvalg, Versjoner, Klassifisering (NS 3451 and NS 3457-8 sid
 MMI og fase; Forekomster, Etasjer, Flest forekomster. Utvalg and Forekomster read the per-object
 log, which `blokkdata.py` writes only when the project has `typerapport`; without it they read
 «Ingen data». Fields the register does not measure (Fase without a `fase` block) are left out.
-Etasjer without a storey register reads «ikke konfigurert». The build fails when anything on a
-sheet overflows its box.
+Etasjer compares the storey register where `forventet.etasjer` has one; without it the tile lists
+the models' own storeys (each object's containing IfcBuildingStorey, from the per-object log),
+top first, with level and count. The Etasjer sheet draws them as an exploded stack: the objects
+grouped by storey, each storey lifted by an elastic gap (0.3 of the plan, at most 1.2 plans shared
+over the storeys, at least 3 m; the storey heights stay true), labelled with name, level and
+count. On the board over every model, storeys of several models within `forventet.etasjer.naer_mm`
+of each other, else 50 mm, are one storey, coloured by model; objects in no storey are a group of
+their own at the bottom. The build fails when anything on a sheet overflows its box.
 
 The NS 3451 and NS 3457-8 sheets: the counted objects by the code they carry at the check's own
 location (the `systemkode` / `funksjonskode` block's reading), the name from the block's
