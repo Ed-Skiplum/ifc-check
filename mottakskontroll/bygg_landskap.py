@@ -638,6 +638,8 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
     ark = [f'<section class="side">{topp}<div class="tavle">{"".join(fliser)}</div></section>']
     for bid, tittel in (("systemkode", E("dashbord_ns3451")), ("funksjonskode", E("dashbord_ns3457"))):
         ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
+        ark += [f'<section class="side">{topp}{x}</section>'
+                for x in etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner)]
     ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner)}</section>')
     return "".join(ark)
 
@@ -719,8 +721,8 @@ def bygg(R: dict, reg, ut: Path, bd: dict, cache: Path) -> tuple[list[Path], lis
         with fitz.open(str(skrevet_pdf)) as d:
             n, r = d.page_count, d[0].rect
         print(f"{pdf.name}: {n} sider, {r.width / 72 * 25.4:.0f} × {r.height / 72 * 25.4:.0f} mm")
-        if n != 4:
-            feil.append(f"{pdf.name}: {n} sider, ventet tavla, to kodeark og etasjearket")
+        if n != side.count('<section class="side">'):
+            feil.append(f"{pdf.name}: {n} sider, {side.count('<section class=\"side\">')} lagt ut")
         feil += [f"{h.name}: overløp: {x}" for x in overlop(h)]
         skrevet += [h, pdf]
     return skrevet, feil
@@ -769,8 +771,16 @@ class Tegner:
             self._mk[label] = MB.les(f)
         return self._mk[label]
 
+    def ramme(self, labels, farge: dict[str, str], deler: dict[str, str], blikk: float):
+        """One frame for several pictures of these models (MB.ramme)."""
+        farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
+        sett = [self.masker(l) for l in labels]
+        if any(mk is None for mk in sett):
+            return None
+        return MB.ramme([(mk, farge) for mk in sett], blikk)
+
     def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn,
-                 rang: dict[str, int] | None = None):
+                 rang: dict[str, int] | None = None, blikk: float | None = None, ramme=None):
         import hashlib
         import shutil
         farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
@@ -785,12 +795,12 @@ class Tegner:
             rang = {**rang, **{d: rang[e] for d, e in deler.items() if e in rang}}
         nokkel = hashlib.sha1(json.dumps([MB.VERSJON, MB.TEGNING, MB.AZIMUT, MB.HOYDE, [(l, self.sha[l]) for l in labels],
                                           sorted(farge.items()), b, h, list(bakgrunn),
-                                          sorted((rang or {}).items())]).encode()).hexdigest()[:16]
+                                          sorted((rang or {}).items()), blikk, ramme]).encode()).hexdigest()[:16]
         png = self.cache / "maske" / f"bilde_{nokkel}.png"
         anker = png.with_suffix(".json")
         if not png.exists() or (rang is not None and not anker.exists()):
             rgb = {g: MB.hex_rgb(f) for g, f in farge.items()}
-            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn, rang)
+            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn, rang, blikk, ramme)
             if bilde is None:
                 return None
             if rang is not None:
@@ -836,6 +846,15 @@ def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
     if obj is None or bid not in {b["id"] for b in reg.blokker}:
         return (f'<div class="kodeside"><section class="flis kodebilde"><div class="flis-hode"><h2 class="tittel">'
                 f'{esc(tittel)}</h2></div>{tom()}</section><section class="flis kodetabell">{tom()}</section></div>')
+    liste, farge, tabell = koderader(reg, obj, bid)
+    bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS)
+    total = sum(r["n"] for r in liste)
+    return kodeside(liste, tabell, bilde, total, tittel)
+
+
+def koderader(reg, obj, bid: str):
+    """A system's rows (code, kind, objects, types, GlobalIds, colour), in the sheet's order, the
+    colour per GlobalId, and the code table."""
     tabell = kodetabell(reg, bid)
     rader: dict[tuple[str, str], dict] = {}
     for o in obj:
@@ -869,10 +888,10 @@ def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
     for r in liste:
         r["farge"] = (kodefarge[r["kode"]] if r["art"] == "lest" else lysere(kodefarge[r["kode"]])
                       if r["art"] == "utledet" else ORANSJE if r["art"] == "ikke_i_tabell" else UKLASSIFISERT)
-    farge = {g: r["farge"] for r in liste for g in r["g"]}
-    bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS)
-    total = sum(r["n"] for r in liste)
+    return liste, {g: r["farge"] for r in liste for g in r["g"]}, tabell
 
+
+def kodeside(liste, tabell, bilde, total, tittel) -> str:
     def navn(r):
         if r["art"] == "mangler":
             return f'<span class="flagg">{esc(E("dashbord_mangler_kode"))}</span>'
@@ -1036,3 +1055,78 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
             f'<img src="{esc(bilde)}" alt="" style="width:{b_mm:.2f}mm;height:{h_mm:.2f}mm">{svg}'
             f'<div class="merker" style="left:{b_mm + 3:.2f}mm">{"".join(tekster)}</div></div>'
             + (f'<div class="legende">{legende}</div>' if legende else "") + '</section></div>')
+
+
+# ================================================================ a system per storey: small multiples
+BLIKK_ETASJE = 60.0      # degrees down onto each storey: steep enough to see into the rooms
+PANEL_MAKS = 11          # panels on a sheet; the legend takes the twelfth cell of a 4 × 3 grid
+PANEL_KOL = 4
+
+
+def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner) -> list[str]:
+    """One picture per storey (the exploded stack's storeys), only that storey's objects, coloured by
+    the system's rows as on its sheet. One view and one plan scale for every panel of the system,
+    the storeys in their order bottom to top; past eleven panels the rest go on the next sheet, the
+    panels shared evenly. Storeys of the models with no counted object are left out and counted."""
+    if obj is None or not grupper or bid not in {b["id"] for b in reg.blokker}:
+        return []
+    liste, farge, _ = koderader(reg, obj, bid)
+    paneler = [g for g in grupper if g["g"]]
+    egne = {navn for l in labels for e in (bd[l].get("etasjer") or []) for navn in [e.get("navn")] if navn}
+    brukt = {n for g in paneler for n in g["navn"]}
+    tomme = len(egne - brukt)
+    ark_n = math.ceil(len(paneler) / PANEL_MAKS)
+    per_ark = math.ceil(len(paneler) / ark_n)
+    rader = math.ceil((per_ark + 1) / PANEL_KOL)
+    b_mm = (ARK_B - 2 * MARG - (PANEL_KOL - 1) * LUFT) / PANEL_KOL
+    h_mm = (ARK_H - 2 * MARG - TOPP - LUFT - (rader - 1) * LUFT) / rader
+    bilde_mm = (b_mm - 2 * FLIS_INN, h_mm - 2 * FLIS_INN - 9)
+    ramme = tegner.ramme(labels, farge, deler, BLIKK_ETASJE)
+    tellelinje = (f'{n_(len(paneler))} {E("dashbord_etasjer").lower()}'
+                  + (f' · {n_(tomme)} {E("dashbord_uten_objekter")}' if tomme else ""))
+    ut = []
+    for a in range(ark_n):
+        utvalg = paneler[a * per_ark:(a + 1) * per_ark]
+        celler = []
+        for g in utvalg:
+            mine = set(g["g"])
+            bilde = tegner(labels, {k: v for k, v in farge.items() if k in mine}, deler, bilde_mm, PAPIR_LYS,
+                           blikk=BLIKK_ETASJE, ramme=ramme)
+            navn = " / ".join(g["navn"])
+            kropp = (f'<img class="panelbilde" src="{esc(bilde)}" alt="" style="width:{bilde_mm[0]:.2f}mm;'
+                     f'height:{bilde_mm[1]:.2f}mm">' if bilde else tom(E("dashbord_ingen_bilde")))
+            celler.append(f'<section class="flis panel"><div class="panelhode"><b class="kutt">{esc(navn)}</b>'
+                          f'<span class="tall svak">{kote_tekst(g["kote"])} · {n_(len(g["g"]))}</span></div>{kropp}</section>')
+        # the legend: the sheet's codes in the system sheet's order and colours, in the cells left over
+        mine = {k for g in utvalg for k in g["g"]}
+        rest = PANEL_KOL * rader - len(utvalg)
+        celler.append(f'<section class="flis panel-legende" style="grid-column:span {rest}">'
+                      f'<div class="flis-hode"><h2 class="tittel">{esc(tittel)}</h2>'
+                      f'<span class="svak tall">{esc(tellelinje)}{f" · {a + 1}/{ark_n}" if ark_n > 1 else ""}</span></div>'
+                      f'{legende_koder(liste, mine)}</section>')
+        ut.append(f'<div class="panelark" style="grid-template-columns:repeat({PANEL_KOL},minmax(0,1fr));'
+                  f'grid-template-rows:repeat({rader},minmax(0,1fr))">{"".join(celler)}</div>')
+    return ut
+
+
+def legende_koder(liste, mine: set) -> str:
+    """The rows of the system's sheet that have objects among `mine`: swatch and code; a derived row
+    marked «*»; outside the table and no code once each."""
+    deler_, utenfor, mangler, utledet = [], False, False, False
+    for r in liste:
+        if not mine.intersection(r["g"]):
+            continue
+        if r["art"] == "ikke_i_tabell":
+            utenfor = True
+        elif r["art"] == "mangler":
+            mangler = True
+        else:
+            utledet |= r["art"] == "utledet"
+            deler_.append(f'<span><i class="sw" style="background:{r["farge"]}"></i>{esc(r["kode"])}'
+                          f'{"*" if r["art"] == "utledet" else ""}</span>')
+    if utenfor:
+        deler_.append(f'<span><i class="sw" style="background:{ORANSJE}"></i>{esc(E("ikke_i_tabellen"))}</span>')
+    if mangler:
+        deler_.append(f'<span><i class="sw" style="background:{UKLASSIFISERT}"></i>{esc(E("dashbord_mangler_kode"))}</span>')
+    fot = f'<div class="fot svak">* {esc(E("dashbord_utledet"))}</div>' if utledet else ""
+    return f'<div class="kodenokkel">{"".join(deler_)}</div>{fot}'

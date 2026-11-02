@@ -344,3 +344,16 @@ body {
 .lk .etasjeliste td.modeller { white-space: nowrap; }
 .lk .etasjeliste td.modeller .sw { width: 2.4mm; height: 2.4mm; margin-right: 0.6mm; }
 .lk .etasjeliste td.modeller, .lk .etasjeliste th:nth-child(3) { padding-left: 1.6mm; }
+
+/* ---------------------------------------------------------------- a system per storey: small multiples,
+   four columns, the legend in the cells left over; picture sizes in mm from the builder */
+.lk .panelark { display: grid; min-height: 0; gap: var(--lk-luft); }
+.lk .panel { gap: 1mm; }
+.lk .panelhode { flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 2mm; min-width: 0; }
+.lk .panelhode b { font-size: var(--mk-tekst); font-weight: 700; min-width: 0; }
+.lk .panelhode .tall { flex: none; font-size: var(--mk-tekst-mini); }
+.lk .panelbilde { flex: none; display: block; }
+.lk .kodenokkel { flex: 1 1 auto; min-height: 0; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0.8mm 3mm;
+  font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-mini); }
+.lk .kodenokkel span { display: inline-flex; align-items: center; gap: 1mm; white-space: nowrap; }
+.lk .kodenokkel .sw { width: 2.6mm; height: 2.6mm; }

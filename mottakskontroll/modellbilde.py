@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 7         # the picture: part of a cached picture's key
+TEGNING = 8         # the picture: part of a cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
 OVERSAMPLE = 2
@@ -79,8 +79,8 @@ def les(sti: Path) -> dict:
         return {k: z[k] for k in z.files}
 
 
-def _akser():
-    a, e = math.radians(AZIMUT), math.radians(HOYDE)
+def _akser(blikk: float | None = None):
+    a, e = math.radians(AZIMUT), math.radians(HOYDE if blikk is None else blikk)
     d = np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])   # towards the camera
     r = np.cross([0.0, 0.0, 1.0], d)
     r /= np.linalg.norm(r)
@@ -90,7 +90,8 @@ def _akser():
 
 
 def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, hoyde: int,
-         bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0), rang: dict[str, int] | None = None):
+         bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0), rang: dict[str, int] | None = None,
+         blikk: float | None = None, ramme: tuple | None = None):
     """Render the given (meshes, colour per GlobalId) sets in one picture of bredde × hoyde px.
     Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn.
 
@@ -99,9 +100,12 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     heights stay true. The gap is elastic, set by the plan rather than the storey heights: 0.3 of
     the plan's extent, at most 1.2 plan extents shared over the ranks, at least 3 m, so a stack of
     many thin storeys and one of a few tall ones both read; the frame fits whatever results. Returns (image, anchors) then, an anchor per rank: the right edge and
-    the middle height of its objects in the picture, in px."""
+    the middle height of its objects in the picture, in px.
+
+    `blikk` replaces the view's elevation (degrees); `ramme` (from `ramme()`) replaces the picture's
+    own frame, so several pictures share one view and one scale."""
     from PIL import Image
-    r, u, d, lys = _akser()
+    r, u, d, lys = _akser(blikk)
     base = sett[0][0]["origo"]
     deler = []
     for mk, farge in sett:
@@ -149,6 +153,8 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
         lo, hi = np.minimum(lo, R_.min(0)), np.maximum(hi, R_.max(0))
     pad = (hi - lo) * (0.26 if rang is not None else 0.18) + 1.0
     lo, hi = lo - pad, hi + pad
+    if ramme is not None:
+        lo, hi = np.asarray(ramme[0], float), np.asarray(ramme[1], float)
     B, H = bredde * OVERSAMPLE, hoyde * OVERSAMPLE
     skala = min(B / (hi[0] - lo[0]), H / (hi[1] - lo[1]))
     sx = (B - skala * (hi[0] - lo[0])) / 2 - skala * lo[0]
@@ -263,3 +269,26 @@ def _tett(dybde, bilde, toleranse: float = 0.25, runder: int = 2) -> None:
         farge = sum(np.roll(bilde, sk, ax)[hull] for sk, ax in ((1, 0), (-1, 0), (1, 1), (-1, 1))) / 4
         dybde[hull] = np.maximum.reduce(nb)[hull]
         bilde[hull] = farge
+
+
+def ramme(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tuple[list[float], list[float]]:
+    """The frame a picture of these (meshes, colour per GlobalId) sets takes in the view: the outer
+    1 % of the objects' projected centres left out, padded as `tegn` pads. For several pictures at
+    one scale (the per-storey panels): frame them all once, draw each with it."""
+    r, u, _, _ = _akser(blikk)
+    base = sett[0][0]["origo"]
+    S = []
+    for mk, farge in sett:
+        guid = mk["guid"]
+        idx = np.array([i for i, g in enumerate(guid) if str(g) in farge], np.int64)
+        if not len(idx):
+            continue
+        V = mk["V"].astype(np.float64) + (mk["origo"] - base)
+        P = V @ np.stack([r, u], 1)
+        for i in idx:
+            f = mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]]
+            S.append(P[f[::max(1, len(f) // 64)]].reshape(-1, 2).mean(0))
+    S = np.array(S)
+    lo, hi = np.percentile(S, 1, 0), np.percentile(S, 99, 0)
+    pad = (hi - lo) * 0.18 + 1.0
+    return (lo - pad).tolist(), (hi + pad).tolist()

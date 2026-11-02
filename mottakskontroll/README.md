@@ -114,8 +114,8 @@ the project config's directory. A bare name present in both places is an error.
 ## Landscape dashboard
 
 `rapport: {format: landskap}` in the project config adds the Inntun «Dashbord · Oversikt» board
-as print, A3 landscape, BESIDE the portrait reports (they do not change). Each PDF is four sheets:
-the board, NS 3451, NS 3457-8 and Etasjer.
+as print, A3 landscape, BESIDE the portrait reports (they do not change). Each PDF holds the board,
+NS 3451 and its per-storey sheets, NS 3457-8 and its per-storey sheets, and Etasjer.
 Rendered by `bygg_landskap.py` from what the round measured (`beregnet.json`, the block files);
 look in `rapport/landskap.css`, words in `standard.yaml` / `standard_en.yaml` (`dashbord_*`
 labels, `verdiktord`).
@@ -132,7 +132,11 @@ log, which `blokkdata.py` writes only when the project has `typerapport`; withou
 «Ingen data». Fields the register does not measure (Fase without a `fase` block) are left out.
 Etasjer compares the storey register where `forventet.etasjer` has one; without it the tile lists
 the models' own storeys (each object's containing IfcBuildingStorey, from the per-object log),
-top first, with level and count. The Etasjer sheet draws them as an exploded stack: the objects
+top first, with level and count. The per-storey sheets after each NS sheet are small multiples: one picture per storey (the same
+storeys as the stack), only that storey's objects, coloured as on the NS sheet, one view (60° down,
+from the south-east) and one plan scale for all; four columns, at most eleven panels and the legend
+on a sheet, more storeys go on the next sheet. Storeys of the models with no counted object are left
+out and counted. The Etasjer sheet draws them as an exploded stack: the objects
 grouped by storey, each storey lifted by an elastic gap (0.3 of the plan, at most 1.2 plans shared
 over the storeys, at least 3 m; the storey heights stay true), labelled with name, level and
 count. On the board over every model, storeys of several models within `forventet.etasjer.naer_mm`

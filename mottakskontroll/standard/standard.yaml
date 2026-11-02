@@ -364,6 +364,7 @@ etiketter:
   dashbord_verdier: verdier
   dashbord_rader: rader
   dashbord_tom: Ingen data
+  dashbord_uten_objekter: uten objekter, utelatt
   dashbord_uten_etasje: Ikke i etasje
   dashbord_koder: Koder
   dashbord_utledet: utledet fra typenavn
