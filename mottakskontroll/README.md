@@ -103,7 +103,7 @@ May declare:
 | `merknader`, `merknader_modell` | the report's only sentences |
 | `spraak` | report language: `nb` (default, the standard layer as written) or `en`. With `en` every engine-owned word (labels, verdict words, the standard's section and block titles and requirement texts, KPI titles, the counted-objects note) comes from `standard/standard_en.yaml`, dates print as ISO 8601, decimals with a point, and the HTML carries `lang="en"`. Text the project writes (block `tittel` and `krav_tekst`, `krav` titles and `maaler`, its section titles, merknader) prints as written, so an English report needs those in English too. A key in `standard.yaml` `etiketter` or `verdiktord` with no English entry stops an English run |
 | `typerapport` | turns on the type report (below) |
-| `rapport` | `{format: landskap}`: turns on the landscape dashboard PDFs (below) |
+| `rapport` | `{format: landskap}`: turns on the landscape dashboard PDFs (below). `etasje_plate_mm` (default 200): storeys of any model within this distance share one plate in the storey stack and per-storey sheets |
 | `etiketter`, `verdiktord`, `kpi_terskler`, `terskel_gyldig` | merged key by key over the standard (over the English table when `spraak: en`) |
 | `standard`, `kpi_band`, `kpi_alle` | replace the standard's whole |
 

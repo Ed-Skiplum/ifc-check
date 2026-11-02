@@ -971,7 +971,8 @@ def forbered(reg, r, labels, cache: Path) -> None:
 
 
 # ================================================================ storeys: the model's own, exploded
-ETASJE_PLATE_MM = 1000.0       # storeys within a metre of each other (any model) are one plate
+ETASJE_PLATE_MM = 200.0        # storeys within 20 cm of each other (any model) are one plate (edkjo 2026-11-03);
+                               # project override `rapport.etasje_plate_mm`
 ETASJE_AVVIK_M = 3.0           # a plate whose geometry sits further than this from its level says so
 BLIKK_STABEL = 30.0            # degrees down onto the exploded stack: thin bands, so it stays tall enough to read
 NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
@@ -983,7 +984,7 @@ def etasjegrupper(obj: list[dict], reg) -> list[dict]:
     lowest first. Storeys of several models at the same level within the tolerance are one group;
     objects in no storey are their own group, below the rest. Each group: rank, names, level (mm),
     objects per model and their GlobalIds."""
-    tol = ETASJE_PLATE_MM
+    tol = float((getattr(reg, "rapport", None) or {}).get("etasje_plate_mm", ETASJE_PLATE_MM))
     nivaaer = sorted({(float(o["kote"]), o["etasje"]) for o in obj if o["etasje"] and o["kote"] is not None})
     klynger: list[dict] = []
     for kote, navn in nivaaer:
