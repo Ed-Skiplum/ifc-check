@@ -276,6 +276,33 @@ etiketter:
   ty_paritet: Parity with the model report
   ty_paritet_tekst: "per model and requirement, the types sum to the model report's counts"
   ty_utelatt_modell: Model outside the type report
+  # The landscape dashboard report (bygg_landskap.py): Inntun «Dashbord · Mottakskontroll» words.
+  dashbord_navn: Dashboard
+  dashbord_alle_modeller: All models
+  dashbord_krav_oppfylt: Requirements met
+  dashbord_klar_for: Ready for
+  dashbord_ingen_bruk: no use cases yet
+  dashbord_ingen_klar: none ready
+  dashbord_mmi_frist: Next MMI deadline
+  dashbord_ingen_frister: No deadlines
+  dashbord_mot: Since
+  dashbord_nye: new
+  dashbord_nytt: new
+  dashbord_lukket: closed
+  dashbord_ingen_forrige: no previous round
+  dashbord_rapport: Report
+  dashbord_runde: Round
+  dashbord_side: Page
+  dashbord_oppfylt: met
+  dashbord_ny: New
+  dashbord_lukket_merke: Closed
+  dashbord_gruppe_krav: Project requirements
+  dashbord_hva: What the requirement says
+  dashbord_mangler: Missing
+  dashbord_avvik: Invalid
+  dashbord_verdi: Value found
+  dashbord_bruksomraade: Use cases
+  dashbord_gjelder_ikke: Not applicable
 
 verdiktord:
   oppfylt: Fulfilled

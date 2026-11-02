@@ -17,13 +17,14 @@ mottakskontroll/
   struktur.py               step 2: storeys, site, georeferencing     -> <cache>/struktur/<dato>/
   blokkdata.py              step 3: the blocks per object (run by the builder) -> <cache>/blokker/<dato>/
   bygg_mottakskontroll.py   step 4: beregnet.json, PDFs, workbook     -> <ut>/
+  bygg_landskap.py          step 4, opt-in: the landscape dashboard PDFs (`rapport`) -> <ut>/
   bygg_avvik.py             step 5: avvik workbooks per faggruppe     -> <ut>/
   bygg_typer.py             step 6: the type report, with `typerapport` -> <ut>/
   konfig.py                 merges standard/standard.yaml with the project config
   stier.py                  arguments and path rules
   step.py                   streaming STEP reader for struktur.py
   standard/                 the standard layer: standard.yaml, standard_en.yaml (English words), standard_psett.yaml, code tables
-  rapport/                  report treatment: tokens.css, mottakskontroll.css, brand mark
+  rapport/                  report treatment: tokens.css, mottakskontroll.css, landskap.css, brand mark
   mal/prosjekt.yaml         project config template
   requirements.txt
 ```
@@ -101,12 +102,30 @@ May declare:
 | `merknader`, `merknader_modell` | the report's only sentences |
 | `spraak` | report language: `nb` (default, the standard layer as written) or `en`. With `en` every engine-owned word (labels, verdict words, the standard's section and block titles and requirement texts, KPI titles, the counted-objects note) comes from `standard/standard_en.yaml`, dates print as ISO 8601, decimals with a point, and the HTML carries `lang="en"`. Text the project writes (block `tittel` and `krav_tekst`, `krav` titles and `maaler`, its section titles, merknader) prints as written, so an English report needs those in English too. A key in `standard.yaml` `etiketter` or `verdiktord` with no English entry stops an English run |
 | `typerapport` | turns on the type report (below) |
+| `rapport` | `{format: landskap, historikk: DIR}`: turns on the landscape dashboard PDFs (below). `historikk`, optional, is where earlier rounds lie frozen as `<dato>/data/beregnet.json`, relative to the project config |
 | `etiketter`, `verdiktord`, `kpi_terskler`, `terskel_gyldig` | merged key by key over the standard (over the English table when `spraak: en`) |
 | `standard`, `kpi_band`, `kpi_alle` | replace the standard's whole |
 
 Table paths (`kodetabell`, `kodeliste.fil`, `mengdetype[].tabell`): absolute as given; a bare
 name that exists in `standard/` is the standard's table; any other relative path resolves against
 the project config's directory. A bare name present in both places is an error.
+
+## Landscape dashboard
+
+`rapport: {format: landskap}` in the project config adds the Inntun «Dashbord · Mottakskontroll»
+as print, A4 landscape, BESIDE the portrait reports (they do not change). Rendered by
+`bygg_landskap.py` from the same `beregnet.json`; look in `rapport/landskap.css`, words in
+`standard.yaml` / `standard_en.yaml` (`dashbord_*` labels, `verdiktord`).
+
+| file | |
+|---|---|
+| `<kode>_Mottakskontroll_Dashbord.pdf` | all models: KPI row (Krav oppfylt, Klar for, Neste MMI-frist, Mot <forrige runde>, Rapport) and Krav × modell, a column per model (per discipline, worst of its models, above 8 models); then one tile per requirement with its readings per model |
+| `<kode>_Mottakskontroll_Dashbord_<modell>.pdf` | one model: its KPI row, then one tile per requirement (what it says, where it is read, Dekning / Gyldig / Mangler / Avvik or the value found, the verdict, merknader), and one list of the requirements that do not apply |
+
+«Klar for» counts `bruk`; none configured reads «–». «Neste MMI-frist» has no source in the
+config and always reads «Ingen frister». «Mot <forrige runde>» needs `historikk`; without an
+earlier round it reads «–». Tiles are balanced over the sheets; the build fails when anything on a
+sheet overflows its box or the PDF's page count differs from the sheets laid out.
 
 ## Type report
 

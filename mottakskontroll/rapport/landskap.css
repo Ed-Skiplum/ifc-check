@@ -1,0 +1,311 @@
+/* Mottakskontroll, the landscape dashboard treatment (krav.yaml `rapport: {format: landskap}`).
+ *
+ * The Inntun «Dashbord · Mottakskontroll» as print: tiles on the sand ground, the owner canvas's
+ * marks (ink ✓ / amber ! / orange ✕ chips and pills), Schibsted Grotesk 800 for titles and
+ * numbers, the mono instrument voice for labels and readings. Colours are the Skiplum site's
+ * (nettside-studio app/globals.css), sizes the report's data register (tokens.css --mk-*), not
+ * the canvas's screen pixels. One A4 landscape sheet per `.side`, laid out by the builder
+ * (bygg_landskap.py); nothing here flows across pages.
+ */
+:root {
+  --lk-sand: #efece1;            /* the page ground */
+  --lk-papir: #f6f3ea;           /* a tile */
+  --lk-blekk: #133a31;           /* ink */
+  --lk-blekk-paa: #efece1;       /* text on ink */
+  --lk-svak: #5c6a54;            /* muted */
+  --lk-linje: color-mix(in oklab, #133a31 10%, transparent);   /* hairline */
+  --lk-vask: color-mix(in oklab, #133a31 5%, transparent);     /* a quiet wash */
+  --lk-kant: #d9d8c7;            /* the ring of a non-verdict pill */
+  --lk-amber: #e0a63c;
+  --lk-amber-paa: #133a31;
+  --lk-oransje: #a5521f;
+  --lk-oransje-paa: #efece1;
+  --lk-flagg: #a5521f;           /* a KPI that needs attention */
+
+  --lk-skrift: "Schibsted Grotesk", "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
+  --lk-skrift-tall: "Cascadia Mono", "Segoe UI Mono", Consolas, ui-monospace, monospace;
+
+  --lk-marg: 7mm;
+  --lk-luft: 3mm;                /* between tiles */
+  --lk-flis-inn: 3.2mm 3.6mm;    /* inside a tile */
+  --lk-radius: 2mm;
+}
+
+@page { size: A4 landscape; margin: 0; }
+
+html, body { margin: 0; padding: 0; background: var(--lk-sand); }
+body {
+  color: var(--lk-blekk);
+  font-family: var(--lk-skrift);
+  font-size: var(--mk-tekst);
+  line-height: var(--mk-linjeh);
+  /* proportional: Schibsted's tabular set spaces the point and the comma like a figure */
+  font-variant-numeric: normal;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.lk * { box-sizing: border-box; }
+.lk h1, .lk h2, .lk h3, .lk p { margin: 0; }
+
+/* ---------------------------------------------------------------- the sheet */
+.lk .side {
+  width: 297mm;
+  height: 209.8mm;
+  padding: var(--lk-marg);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: var(--lk-luft);
+  overflow: hidden;
+  break-after: page;
+  background: var(--lk-sand);
+}
+.lk .side:last-child { break-after: auto; }
+
+.lk .topp {
+  display: flex;
+  align-items: center;
+  gap: 2.4mm;
+  min-width: 0;
+}
+.lk .topp svg { width: 5.5mm; height: 5.5mm; fill: var(--lk-blekk); flex: none; display: block; }
+.lk .topp .prosjekt {
+  font-weight: 800;
+  font-size: var(--mk-tall);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.lk .topp .modul, .lk .topp .meta {
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-liten);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lk-svak);
+  white-space: nowrap;
+}
+.lk .topp .omfang {
+  margin-left: auto;
+  padding: 0.6mm 2.6mm;
+  border-radius: 99mm;
+  background: var(--lk-blekk);
+  color: var(--lk-blekk-paa);
+  font-weight: 600;
+  font-size: var(--mk-tekst);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- the board */
+.lk .tavle { display: grid; gap: var(--lk-luft); min-height: 0; min-width: 0; }
+.lk .tavle.med-kpi { grid-template-rows: 26mm minmax(0, 1fr); }
+.lk .tavle.uten-kpi { grid-template-rows: minmax(0, 1fr); }
+.lk .kpirad { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--lk-luft); min-height: 0; }
+.lk .rutenett { display: grid; gap: var(--lk-luft); min-height: 0; min-width: 0; }
+.lk .rekke { display: grid; gap: var(--lk-luft); min-height: 0; min-width: 0; }
+
+.lk .flis {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1.8mm;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--lk-flis-inn);
+  border-radius: var(--lk-radius);
+  background: var(--lk-papir);
+  box-shadow: inset 0 0 0 0.3mm var(--lk-linje);
+  overflow: hidden;
+  container-type: size;
+}
+
+.lk .caps {
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lk-svak);
+}
+.lk .svak { color: var(--lk-svak); }
+.lk .tall { font-family: var(--lk-skrift-tall); }
+.lk .tittel { font-weight: 800; font-size: var(--mk-tall); letter-spacing: -0.02em; line-height: 1.15; }
+
+/* ---------------------------------------------------------------- KPI tiles */
+.lk .kpi .kv {
+  margin-top: auto;
+  font-weight: 800;
+  font-size: clamp(14pt, 42cqh, 24pt);
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.lk .kpi .kv.flagg { color: var(--lk-flagg); }
+.lk .kpi .under { font-size: var(--mk-tekst); color: var(--lk-svak); line-height: 1.2; }
+.lk .rapport .hode { display: flex; align-items: center; justify-content: space-between; gap: 2mm; }
+.lk .rapport ul {
+  margin: 0; padding: 0; list-style: none;
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- marks */
+.lk .chip {
+  --chip: 4mm;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--chip);
+  height: var(--chip);
+  border-radius: 0.8mm;
+  font-weight: 800;
+  font-size: calc(var(--chip) * 0.6);
+  line-height: 1;
+}
+.lk .chip.oppfylt { background: var(--lk-blekk); color: var(--lk-blekk-paa); }
+.lk .chip.kan_brukes { background: var(--lk-amber); color: var(--lk-amber-paa); }
+.lk .chip.ikke_oppfylt { background: var(--lk-oransje); color: var(--lk-oransje-paa); }
+.lk .chip.gjelder_ikke, .lk .chip.ikke_konfigurert { color: var(--lk-svak); }
+
+.lk .pille {
+  display: inline-block;
+  flex: none;
+  padding: 0.5mm 2mm;
+  border-radius: 99mm;
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.lk .pille.oppfylt { background: var(--lk-blekk); color: var(--lk-blekk-paa); }
+.lk .pille.kan_brukes { background: var(--lk-amber); color: var(--lk-amber-paa); }
+.lk .pille.ikke_oppfylt { background: var(--lk-oransje); color: var(--lk-oransje-paa); }
+.lk .pille.gjelder_ikke, .lk .pille.ikke_konfigurert { color: var(--lk-svak); box-shadow: inset 0 0 0 0.25mm var(--lk-kant); }
+
+/* ---------------------------------------------------------------- Krav × modell */
+.lk .matrise { gap: 1.4mm; }
+.lk .matrise .chip { --chip: clamp(3.4mm, 3.1cqh, 5mm); }
+.lk .mgrid {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  column-gap: 0;
+  align-content: stretch;
+}
+.lk .mgrid > div { min-width: 0; display: flex; align-items: center; }
+.lk .mgrid .hk {
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5mm;
+  padding: 0 1mm 1.2mm;
+  border-bottom: 0.3mm solid var(--lk-linje);
+  text-align: center;
+}
+.lk .mgrid .hk.krav { align-items: flex-start; text-align: left; padding-left: 1mm; }
+.lk .mgrid .hk .navn { font-weight: 800; font-size: var(--mk-tekst); }
+.lk .mgrid .hk .ver { font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-mini); color: var(--lk-svak); white-space: nowrap; }
+.lk .sum {
+  padding: 0.3mm 1.6mm;
+  border-radius: 99mm;
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  white-space: nowrap;
+  background: var(--lk-blekk);
+  color: var(--lk-blekk-paa);
+}
+.lk .sum.warn { background: var(--lk-amber); color: var(--lk-amber-paa); }
+.lk .sum.bad { background: var(--lk-oransje); color: var(--lk-oransje-paa); }
+.lk .mgrid .gr {
+  grid-column: 1 / -1;
+  padding: 1mm 1mm 0.2mm;
+}
+.lk .mgrid .rk {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 0.2mm 2mm 0.2mm 1mm;
+  border-top: 0.3mm solid var(--lk-linje);
+}
+.lk .mgrid .rk .t { font-weight: 700; font-size: var(--mk-tekst); line-height: 1.12; }
+.lk .mgrid .rk .s { max-width: 100%; font-size: var(--mk-tekst-mini); color: var(--lk-svak); line-height: 1.15; }
+/* one line, cut with an ellipsis, as the dashboard's row (the whole text is on the requirement's tile) */
+.lk .kutt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lk .merke {
+  margin-left: 1.4mm;
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lk-svak);
+}
+.lk .merke.ny { color: var(--lk-flagg); }
+.lk .mgrid .c {
+  gap: 1.4mm;
+  justify-content: flex-start;
+  padding: 0.4mm 1mm 0.4mm 2.2mm;
+  border-top: 0.3mm solid var(--lk-linje);
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-liten);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.lk .mgrid .c.fag { justify-content: center; padding-left: 1mm; }
+.lk .legende {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1mm 4mm;
+  font-size: var(--mk-tekst-liten);
+}
+.lk .legende span { display: inline-flex; align-items: center; gap: 1.2mm; }
+.lk .legende .chip { --chip: 3.4mm; }
+
+/* ---------------------------------------------------------------- the requirement tile */
+.lk .krav .hode { display: flex; align-items: flex-start; justify-content: space-between; gap: 2mm; }
+.lk .krav .hode > div { min-width: 0; }
+.lk .krav h3 { margin-top: 0.6mm; font-weight: 800; font-size: var(--mk-tall); letter-spacing: -0.02em; line-height: 1.15; overflow-wrap: anywhere; }
+.lk .krav .stor { display: flex; align-items: baseline; gap: 2mm; flex-wrap: wrap; }
+.lk .krav .stor .kv { font-weight: 800; font-size: clamp(13pt, min(15cqh, 20cqw), 34pt); letter-spacing: -0.03em; line-height: 1; }
+.lk .krav .stor .av { font-size: var(--mk-tekst); color: var(--lk-svak); }
+.lk .krav .del {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8mm;
+  padding-top: 1.6mm;
+  border-top: 0.3mm solid var(--lk-linje);
+}
+.lk .krav .del.bunn { margin-top: auto; }
+.lk .krav .del p { font-size: clamp(7.6pt, 3cqh, 9pt); line-height: 1.3; overflow-wrap: anywhere; }
+.lk .krav .egenskap { font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-mini); color: var(--lk-svak); overflow-wrap: anywhere; }
+.lk .krav table { width: 100%; border-collapse: collapse; font-size: var(--mk-tekst); }
+.lk .krav th, .lk .krav td { padding: 0.7mm 1mm; text-align: right; font-weight: 400; vertical-align: middle; }
+.lk .krav thead th {
+  font-family: var(--lk-skrift-tall);
+  font-size: var(--mk-tekst-mini);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lk-svak);
+  padding-bottom: 0.8mm;
+}
+.lk .krav th:first-child, .lk .krav td:first-child { text-align: left; padding-left: 0; }
+.lk .krav td:last-child, .lk .krav th:last-child { padding-right: 0; }
+.lk .krav tbody tr { border-top: 0.3mm solid var(--lk-linje); }
+.lk .krav tbody tr { height: clamp(4.4mm, 6.4cqh, 7.5mm); }
+.lk .krav tbody td { font-family: var(--lk-skrift-tall); font-size: clamp(6.5pt, 2.5cqh, 8.5pt); }
+.lk .krav tbody th { font-size: clamp(7.6pt, 2.7cqh, 9pt); }
+.lk .krav tbody th .m { display: inline-flex; align-items: center; gap: 1.2mm; font-weight: 700; }
+.lk .krav td.verdi { text-align: left; overflow-wrap: anywhere; }
+.lk .krav .chip { --chip: 3.6mm; }
+.lk .krav .tre { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2mm; }
+.lk .krav .tre .v { font-weight: 800; font-size: clamp(8.5pt, min(10cqh, 7.5cqw), 20pt); letter-spacing: -0.02em; line-height: 1.05; }
+.lk .krav .tre .x { font-size: var(--mk-tekst-mini); color: var(--lk-svak); }
+.lk .krav .linjer { margin: 0; padding: 0; list-style: none; font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-liten); line-height: 1.35; overflow-wrap: anywhere; }
+.lk .krav .verdi-stor { font-weight: 800; font-size: clamp(11pt, 8cqh, 18pt); letter-spacing: -0.02em; line-height: 1.1; overflow-wrap: anywhere; }
+.lk .merknad { font-size: var(--mk-tekst); line-height: 1.3; }
+.lk .merknad .nar { display: block; font-family: var(--lk-skrift-tall); font-size: var(--mk-tekst-mini); color: var(--lk-svak); }
+.lk .bruk li { display: flex; align-items: center; justify-content: space-between; gap: 2mm; padding: 0.7mm 0; border-top: 0.3mm solid var(--lk-linje); font-weight: 700; }
+
+/* the requirements a model does not have to meet: one list tile */
+.lk .liste ul { margin: 0; padding: 0; list-style: none; }
+.lk .liste li { display: flex; align-items: center; gap: 1.6mm; padding: 0.9mm 0; border-top: 0.3mm solid var(--lk-linje); }
+.lk .liste li .t { font-weight: 700; }
+.lk .liste li .s { margin-left: auto; font-size: var(--mk-tekst-mini); color: var(--lk-svak); text-align: right; }
+.lk .liste .chip { --chip: 3.6mm; }

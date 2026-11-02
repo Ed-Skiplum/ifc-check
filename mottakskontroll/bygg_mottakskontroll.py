@@ -29,6 +29,8 @@ Outputs, in --ut (<kode> is the project config's `prosjekt.kode`):
                                         gallery on as many pages as the model has types
     <kode>_Mottakskontroll_Prosjekt.pdf Leveransen, Krav × modell, Bruk, GUID på tvers
     <kode>_Mottakskontroll.xlsx         the workbook template of the framework, plus Typer
+    <kode>_Mottakskontroll_Dashbord*.pdf the landscape dashboard, only with krav.yaml `rapport`
+                                        (bygg_landskap.py)
     html/                               the build vehicle, never delivered
 
 The treatment is rapport/mottakskontroll.css on rapport/tokens.css; --css swaps in another.
@@ -207,6 +209,9 @@ class Register:
         self.kpi_alle: list[dict] = y.get("kpi_alle") or []
         self.kpi_terskler: dict = y.get("kpi_terskler") or {}
         self.merknader_modell: dict = y.get("merknader_modell") or {}
+        # Opt-in report forms (`rapport: {format: landskap}`, bygg_landskap.py); none: the portrait
+        # reports alone.
+        self.rapport: dict = y.get("rapport") or {}
         self.rot: Path | None = y["_rot"]
         # The project property set (konfig.egenskapskontroll); its `krav` is the requirement that
         # measures the set itself, the one others name in `krever`. None: not configured.
@@ -2946,6 +2951,13 @@ def bygg(prosjekt: Path, runde: Path, cache: Path, ut: Path, ifc: Path | None = 
     s = pdf_sjekk(skrevet_pdf, galleri=False)
     print(f"{pdf.name}: {s['sider']} sider · fonter {', '.join(s['fonter'])}")
     skrevet += [h, pdf]
+    # The landscape dashboard report, beside the portrait reports, when the project asks for it.
+    # Run as a script this module is __main__; the landscape builder must read the same labels.
+    sys.modules.setdefault("bygg_mottakskontroll", sys.modules[__name__])
+    import bygg_landskap
+    skrevet_l, feil_l = bygg_landskap.bygg(R, reg, ut)
+    skrevet += skrevet_l
+    feil += feil_l
     xlsx = ut / f"{reg.prosjekt['kode']}_Mottakskontroll.xlsx"
     skriv_xlsx(R, reg, xlsx)
     print(xlsx.name)
