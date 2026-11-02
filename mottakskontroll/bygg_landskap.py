@@ -36,6 +36,8 @@ from __future__ import annotations
 import collections
 import json
 import math
+
+import numpy as np
 import re
 import subprocess
 from pathlib import Path
@@ -632,7 +634,7 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
         legende = [(kort[l], farge[l]) for l in labels]
     grupper = etasjegrupper(obj, reg) if obj is not None else None
     if grupper:
-        ordne_etter_geometri(grupper, tegner.senter_z(labels, deler))
+        ordne_etter_geometri(grupper, tegner, labels, deler)
     # one frame for every per-storey panel of this PDF, both systems
     panelramme = (tegner.ramme(labels, {o["g"]: "#000000" for o in obj}, deler, BLIKK_ETASJE)
                   if obj is not None else None)
@@ -776,20 +778,25 @@ class Tegner:
             self._mk[label] = MB.les(f)
         return self._mk[label]
 
-    def senter_z(self, labels, deler: dict[str, str]) -> dict[str, float]:
-        """Each object's centre height (m); an owner whose geometry is its parts gets theirs."""
-        ut: dict[str, float] = {}
+    def hoyder(self, labels, deler: dict[str, str]) -> dict[str, tuple[float, float]]:
+        """Each object's bottom and top (m); an owner whose geometry is its parts gets theirs."""
+        ut: dict[str, tuple[float, float]] = {}
         for l in labels:
             mk = self.masker(l)
             if mk is not None:
-                ut.update(MB.senter_z(mk))
+                ut.update(MB.hoyder(mk))
         eier: dict[str, list] = {}
         for d, e in deler.items():
             if d in ut:
                 eier.setdefault(e, []).append(ut[d])
-        for e, zs in eier.items():
-            ut.setdefault(e, sum(zs) / len(zs))
+        for e, hs in eier.items():
+            ut.setdefault(e, (min(h[0] for h in hs), max(h[1] for h in hs)))
         return ut
+
+    def toppflate(self, labels, deler: dict[str, str], guider: set):
+        """The top surface of these objects (MB.toppflate); parts stand in for their owner."""
+        guider = guider | {d for d, e in deler.items() if e in guider}
+        return MB.toppflate([(mk, guider) for mk in (self.masker(l) for l in labels) if mk is not None])
 
     def ramme(self, labels, farge: dict[str, str], deler: dict[str, str], blikk: float):
         """One frame for several pictures of these models (MB.ramme)."""
@@ -1155,18 +1162,43 @@ def legende_koder(liste, mine: set) -> str:
     return f'<div class="kodenokkel">{"".join(deler_)}</div>{fot}'
 
 
-def ordne_etter_geometri(grupper: list[dict], z: dict[str, float]) -> None:
-    """Order the plates by where their objects are (the median of the objects' centre heights from
-    the meshes), not by the storey's stated level, and note a plate whose geometry is further than
-    ETASJE_AVVIK_M from its level. Objects in no storey stay at the bottom. In place."""
+def ordne_etter_geometri(grupper: list[dict], tegner, labels, deler) -> None:
+    """Order the plates by where their geometry is, not by the storey's stated level. Two plates that
+    share plan area are ordered by their top surfaces there (the highest point per 2 m cell, the
+    median difference over the shared cells): a roof covering lies above the ribs it covers even
+    where its slope runs lower than their ridge, and a cap above the hole it closes. Plates that do
+    not overlap in plan are ordered by their top, the 95th percentile of their objects' tops.
+    A plate whose geometry (its objects' 5th percentile bottom to 95th percentile top) does not
+    reach within ETASJE_AVVIK_M of its stated level says where its top is. Objects in no storey stay
+    at the bottom. In place."""
+    import functools
+    hoyde = tegner.hoyder(labels, deler)
     for g in grupper:
-        h = [z[x] for x in g["g"] if x in z]
-        g["z"] = float(sorted(h)[len(h) // 2]) if h else None
+        bunn = sorted(hoyde[x][0] for x in g["g"] if x in hoyde)
+        topp = sorted(hoyde[x][1] for x in g["g"] if x in hoyde)
+        g["z"] = topp[min(len(topp) - 1, int(0.95 * len(topp)))] if topp else None
+        b = bunn[int(0.05 * len(bunn))] if bunn else None
         g["avvik_z"] = (g["z"] is not None and g["kote"] is not None
-                        and abs(g["z"] - g["kote"] / 1000.0) > ETASJE_AVVIK_M)
+                        and not (b - ETASJE_AVVIK_M <= g["kote"] / 1000.0 <= g["z"] + ETASJE_AVVIK_M))
+        g["flate"] = tegner.toppflate(labels, deler, set(g["g"]))
+
+    def over(a, b) -> int:
+        ka, za = a["flate"]
+        kb, zb = b["flate"]
+        felles, ia, ib = np.intersect1d(ka, kb, return_indices=True)
+        if len(felles) >= 20:
+            d = float(np.median(za[ia] - zb[ib]))
+            if abs(d) > 0.05:
+                return 1 if d > 0 else -1
+        ta = a["z"] if a["z"] is not None else (a["kote"] or 0) / 1000.0
+        tb = b["z"] if b["z"] is not None else (b["kote"] or 0) / 1000.0
+        return (ta > tb) - (ta < tb)
     uten = [g for g in grupper if g.get("uten")]
-    resten = sorted((g for g in grupper if not g.get("uten")),
-                    key=lambda g: (g["z"] if g["z"] is not None else (g["kote"] or 0) / 1000.0))
+    resten = [g for g in grupper if not g.get("uten")]
+    resten.sort(key=lambda g: g["z"] if g["z"] is not None else (g["kote"] or 0) / 1000.0)
+    resten.sort(key=functools.cmp_to_key(over))
+    for g in grupper:
+        g.pop("flate", None)
     grupper[:] = uten + resten
     for i, g in enumerate(grupper):
         g["rang"] = i

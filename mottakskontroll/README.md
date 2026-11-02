@@ -138,10 +138,11 @@ from the south-east) and one frame for every panel of the PDF, both systems; fou
 on a sheet, more storeys go on the next sheet. Storeys of the models with no counted object are left
 out and counted. The Etasjer sheet draws them as an exploded stack (30° down): the
 objects grouped by storey into plates, storeys within 1 m of each other (any model) one plate with
-all their names, ordered by where their geometry is (the median of the objects' centre heights),
-not by the level the storey states; each plate lifted until its band in the picture clears the one
-below, the whole stack scaled to fit. A plate whose geometry is more than 3 m from its level says
-«geometri ved <z>». Parts of an assembly are drawn as their owner. Objects in no storey are a plate
+all their names, ordered by where their geometry is, not by the level the storey states: plates
+that share plan area by their top surfaces there (highest point per 2 m cell, median difference),
+others by their top (95th percentile of the objects' tops); each plate lifted until its band in the
+picture clears the one below, the whole stack scaled to fit. A plate whose geometry (5th percentile
+bottom to 95th percentile top) does not come within 3 m of its level says «geometri ved <top>». Parts of an assembly are drawn as their owner. Objects in no storey are a plate
 of their own at the bottom. On the board over every model the plates are coloured by model.
 
 Every picture frames the building's core: the objects' centres between 5 and 95 %, widened towards

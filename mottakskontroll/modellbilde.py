@@ -347,3 +347,39 @@ def utenfor(sett: list[tuple[dict, dict]], ramme_, blikk: float | None = None) -
             if (c < lo).any() or (c > hi).any():
                 ut.append(str(g))
     return ut
+
+
+def hoyder(mk: dict) -> dict[str, tuple[float, float]]:
+    """Each mesh's bottom and top in world metres, by GlobalId."""
+    ut = {}
+    Vz = mk["V"][:, 2].astype(np.float64) + float(mk["origo"][2])
+    for i, g in enumerate(mk["guid"]):
+        f = mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]]
+        if len(f):
+            z = Vz[f]
+            ut[str(g)] = (float(z.min()), float(z.max()))
+    return ut
+
+
+def toppflate(sett: list[tuple[dict, set]], celle: float = 2.0) -> tuple[np.ndarray, np.ndarray]:
+    """The top surface of a set of objects: the highest vertex per plan cell of `celle` metres, in
+    world coordinates. Returns (cell keys, heights), keys sorted."""
+    nokler, hoyde = [], []
+    for mk, guider in sett:
+        idx = [i for i, g in enumerate(mk["guid"]) if str(g) in guider]
+        if not idx:
+            continue
+        f = np.concatenate([mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]].ravel() for i in idx])
+        f = np.unique(f)
+        V = mk["V"][f].astype(np.float64) + mk["origo"]
+        ix = np.floor(V[:, 0] / celle).astype(np.int64)
+        iy = np.floor(V[:, 1] / celle).astype(np.int64)
+        nokler.append(ix * 10_000_000 + iy)
+        hoyde.append(V[:, 2])
+    if not nokler:
+        return np.zeros(0, np.int64), np.zeros(0)
+    k, h = np.concatenate(nokler), np.concatenate(hoyde)
+    unike, inv = np.unique(k, return_inverse=True)
+    topp = np.full(len(unike), -np.inf)
+    np.maximum.at(topp, inv, h)
+    return unike, topp
