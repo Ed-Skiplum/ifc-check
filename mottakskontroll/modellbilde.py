@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 10         # the picture: part of a cached picture's key
+TEGNING = 11         # the picture: part of a cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
 OVERSAMPLE = 2
@@ -383,3 +383,61 @@ def toppflate(sett: list[tuple[dict, set]], celle: float = 2.0) -> tuple[np.ndar
     topp = np.full(len(unike), -np.inf)
     np.maximum.at(topp, inv, h)
     return unike, topp
+
+
+def ramme_full(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tuple[list[float], list[float]]:
+    """The frame that holds everything drawn, outliers included: every vertex's extent in the view,
+    padded 3 %. The bounding-box inset draws in it."""
+    r, u, _, _ = _akser(blikk)
+    base = sett[0][0]["origo"]
+    lo, hi = np.full(2, np.inf), np.full(2, -np.inf)
+    for mk, farge in sett:
+        idx = [i for i, g in enumerate(mk["guid"]) if str(g) in farge]
+        if not idx:
+            continue
+        f = np.unique(np.concatenate([mk["F"][mk["tri_fra"][i]:mk["tri_fra"][i + 1]].ravel() for i in idx]))
+        P = (mk["V"][f].astype(np.float64) + (mk["origo"] - base)) @ np.stack([r, u], 1)
+        lo, hi = np.minimum(lo, P.min(0)), np.maximum(hi, P.max(0))
+    pad = (hi - lo) * 0.03 + 0.5
+    return (lo - pad).tolist(), (hi + pad).tolist()
+
+
+def _kart(ramme_, B: int, H: int):
+    """How `tegn` maps view coordinates into a B × H px picture drawn in `ramme_`."""
+    lo, hi = np.asarray(ramme_[0], float), np.asarray(ramme_[1], float)
+    skala = min(B / (hi[0] - lo[0]), H / (hi[1] - lo[1]))
+    sx = (B - skala * (hi[0] - lo[0])) / 2 - skala * lo[0]
+    sy = (H - skala * (hi[1] - lo[1])) / 2 - skala * lo[1]
+    return lambda x, y: (x * skala + sx, H - (y * skala + sy))
+
+
+def innfelt(sett, bredde: int, blikk, full, rekt, bakgrunn, strek, kant):
+    """The bounding-box window: everything drawn in the full frame at the same angle, light, with a
+    thin rectangle round the area the main picture shows (`rekt`). Sized `bredde` px wide, its
+    height from the full frame's proportions."""
+    from PIL import ImageDraw
+    w = full[1][0] - full[0][0]
+    h = full[1][1] - full[0][1]
+    hoyde = max(8, int(round(bredde * h / w)))
+    bilde = tegn(sett, bredde, hoyde, bakgrunn, blikk=blikk, ramme=full)
+    if bilde is None:
+        return None
+    kart = _kart(full, bredde, hoyde)
+    x0, y1 = kart(rekt[0][0], rekt[0][1])
+    x1, y0 = kart(rekt[1][0], rekt[1][1])
+    t = ImageDraw.Draw(bilde)
+    t.rectangle([max(0, x0), max(0, y0), min(bredde - 1, x1), min(hoyde - 1, y1)], outline=strek, width=2)
+    t.rectangle([0, 0, bredde - 1, hoyde - 1], outline=kant, width=1)
+    return bilde
+
+
+def legg_inn(bilde, vindu, bakgrunn, marg: int):
+    """Paste the window into the corner of the picture where it covers the least drawn content."""
+    a = np.asarray(bilde.convert("RGB")).astype(int)
+    innhold = (np.abs(a - np.array(bakgrunn[:3])).max(2) > 12)
+    H, B = innhold.shape
+    w, h = vindu.size
+    hjorner = {"ov": (marg, marg), "oh": (B - w - marg, marg), "nv": (marg, H - h - marg), "nh": (B - w - marg, H - h - marg)}
+    beste = min(hjorner.values(), key=lambda p: innhold[max(0, p[1]):p[1] + h, max(0, p[0]):p[0] + w].mean())
+    bilde.paste(vindu, beste)
+    return bilde

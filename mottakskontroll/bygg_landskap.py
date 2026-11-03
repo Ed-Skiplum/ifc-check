@@ -622,22 +622,23 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
     felt = felter(reg)
     kort = {m["label"]: m["kort"] for m in modeller}
     topp = toppfelt(R, omfang)
-    # the model tile's picture: neutral, or one colour per model on the board over several
+    # one camera for every picture of this PDF (BLIKK, the core frame), and the bounding-box inset
     deler = deler_av(bd, labels)
+    tegner.kamera(labels, obj, deler)
     if obj is None:
         bilde, legende = None, []
     elif len(labels) == 1:
-        bilde, legende = tegner(labels, {o["g"]: NOYTRAL_MODELL for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK), []
+        bilde, legende = tegner(labels, {o["g"]: NOYTRAL_MODELL for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK,
+                                blikk=BLIKK, ramme=tegner.kjerne, innfelt=True), []
     else:
         farge = {l: KATEGORI[i % len(KATEGORI)] for i, l in enumerate(labels)}
-        bilde = tegner(labels, {o["g"]: farge[o["m"]] for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK)
+        bilde = tegner(labels, {o["g"]: farge[o["m"]] for o in obj}, deler, MODELLBILDE_MM, PAPIR_BLEKK,
+                       blikk=BLIKK, ramme=tegner.kjerne, innfelt=True)
         legende = [(kort[l], farge[l]) for l in labels]
     grupper = etasjegrupper(obj, reg) if obj is not None else None
     if grupper:
         merk_geometri(grupper, tegner, labels, deler)
-    # one frame for every per-storey panel of this PDF, both systems
-    panelramme = (tegner.ramme(labels, {o["g"]: "#000000" for o in obj}, deler, BLIKK_ETASJE)
-                  if obj is not None else None)
+    panelramme = tegner.kjerne
     fliser = [nøkkeltall(R, reg, bd, krav, labels, modeller), modellflis(modeller, bilde, legende),
               egenskaper(obj, modeller, felt),
               versjoner(krav, modeller), klassifisering(typer), kravflis(krav, labels), mmi_flis(modeller, typer),
@@ -741,6 +742,7 @@ UKLASSIFISERT = "#a9aea4"      # an object with no code: neutral grey
 PAPIR_BLEKK = (19, 58, 49, 255)
 PAPIR_LYS = (246, 243, 234, 255)
 DPI = 150
+INNFELT_ANDEL = 0.22         # the bounding-box window's width, of the main picture's
 MODELLBILDE_MM = (2 * KOL + LUFT - 2 * FLIS_INN, 2 * RAD + LUFT - 2 * FLIS_INN - 14)
 KODEBILDE_MM = ((ARK_B - 2 * MARG - LUFT) * 0.6 - 2 * FLIS_INN, ARK_H - 2 * MARG - TOPP - LUFT - 2 * FLIS_INN - 8)
 # the code sheet's colours: sixteen distinct, then the golden angle at lower saturation
@@ -767,6 +769,8 @@ class Tegner:
     def __init__(self, R: dict, cache: Path, ut: Path):
         self.sha = {m["label"]: m["sha16"] for m in R["modeller"]}
         self.cache, self.ut, self.uten = cache, ut, set()
+        self.kjerne = self.full = None
+        self.innfelt_farge: dict[str, str] = {}
         self._mk: dict[str, dict] = {}
 
     def masker(self, label: str) -> dict | None:
@@ -798,6 +802,42 @@ class Tegner:
         guider = guider | {d for d, e in deler.items() if e in guider}
         return MB.toppflate([(mk, guider) for mk in (self.masker(l) for l in labels) if mk is not None])
 
+    def kamera(self, labels, obj, deler: dict[str, str]) -> None:
+        """This PDF's camera: the core frame every picture uses (MB.ramme at BLIKK) and the full
+        frame the bounding-box inset draws in (MB.ramme_full), over every counted object; the
+        inset's colours, light: one per model on a board over several, else neutral."""
+        self.kjerne = self.full = None
+        self.innfelt_farge = {}
+        if obj is None:
+            return
+        alle = {o["g"]: "#000000" for o in obj}
+        self.kjerne = self.ramme(labels, alle, deler, BLIKK)
+        sett = [self.masker(l) for l in labels]
+        if self.kjerne is None or any(mk is None for mk in sett):
+            return
+        alle = {**alle, **{d: "#000000" for d, e in deler.items() if e in alle}}
+        self.full = MB.ramme_full([(mk, alle) for mk in sett], BLIKK)
+        fm = {l: (KATEGORI[i % len(KATEGORI)] if len(labels) > 1 else NOYTRAL_ETASJE) for i, l in enumerate(labels)}
+        self.innfelt_farge = {o["g"]: fm[o["m"]] for o in obj}
+
+    def _innfelt(self, labels, sett, deler, bilde, bakgrunn):
+        """Paste the bounding-box window into a main picture."""
+        mork = bakgrunn[0] < 100
+        bg = (36, 78, 67, 255) if mork else (234, 230, 217, 255)
+        strek = (239, 236, 225, 255) if mork else (19, 58, 49, 255)
+        kant = (88, 122, 110, 255) if mork else (205, 200, 184, 255)
+        farge = {**self.innfelt_farge, **{d: self.innfelt_farge[e] for d, e in deler.items() if e in self.innfelt_farge}}
+        lys = {g: tuple(int(c + (b - c) * 0.45) for c, b in zip(MB.hex_rgb(f), bg[:3])) for g, f in farge.items()}
+        vindu = MB.innfelt([(mk, lys) for mk in sett], int(bilde.size[0] * INNFELT_ANDEL), BLIKK,
+                           self.full, self.kjerne, bg, strek, kant)
+        if vindu is None:
+            return bilde
+        if vindu.size[1] > bilde.size[1] * 0.42:
+            skala = bilde.size[1] * 0.42 / vindu.size[1]
+            vindu = MB.innfelt([(mk, lys) for mk in sett], int(vindu.size[0] * skala), BLIKK,
+                               self.full, self.kjerne, bg, strek, kant)
+        return MB.legg_inn(bilde, vindu, bakgrunn, max(6, bilde.size[0] // 80))
+
     def ramme(self, labels, farge: dict[str, str], deler: dict[str, str], blikk: float):
         """One frame for several pictures of these models (MB.ramme)."""
         farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
@@ -807,7 +847,8 @@ class Tegner:
         return MB.ramme([(mk, farge) for mk in sett], blikk)
 
     def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn,
-                 rang: dict[str, int] | None = None, blikk: float | None = None, ramme=None):
+                 rang: dict[str, int] | None = None, blikk: float | None = None, ramme=None,
+                 innfelt: bool = False):
         import hashlib
         import shutil
         farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
@@ -822,7 +863,9 @@ class Tegner:
             rang = {**rang, **{d: rang[e] for d, e in deler.items() if e in rang}}
         nokkel = hashlib.sha1(json.dumps([MB.VERSJON, MB.TEGNING, MB.AZIMUT, MB.HOYDE, [(l, self.sha[l]) for l in labels],
                                           sorted(farge.items()), b, h, list(bakgrunn),
-                                          sorted((rang or {}).items()), blikk, ramme]).encode()).hexdigest()[:16]
+                                          sorted((rang or {}).items()), blikk, ramme,
+                                          [self.full, self.kjerne, sorted(self.innfelt_farge.items())] if innfelt else None,
+                                          ]).encode()).hexdigest()[:16]
         png = self.cache / "maske" / f"bilde_{nokkel}.png"
         anker = png.with_suffix(".json")
         if not png.exists() or (rang is not None and not anker.exists()):
@@ -833,6 +876,8 @@ class Tegner:
             if rang is not None:
                 bilde, ankre = bilde
                 anker.write_text(json.dumps({str(k): v for k, v in ankre.items()}), encoding="utf-8")
+            if innfelt and self.full is not None:
+                bilde = self._innfelt(labels, sett, deler, bilde, bakgrunn)
             bilde.save(png)
         shutil.copyfile(png, self.ut / png.name)
         if rang is None:
@@ -874,7 +919,7 @@ def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
         return (f'<div class="kodeside"><section class="flis kodebilde"><div class="flis-hode"><h2 class="tittel">'
                 f'{esc(tittel)}</h2></div>{tom()}</section><section class="flis kodetabell">{tom()}</section></div>')
     liste, farge, tabell = koderader(reg, obj, bid)
-    bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS)
+    bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS, blikk=BLIKK, ramme=tegner.kjerne, innfelt=True)
     total = sum(r["n"] for r in liste)
     return kodeside(liste, tabell, bilde, total, tittel)
 
@@ -974,7 +1019,7 @@ def forbered(reg, r, labels, cache: Path) -> None:
 ETASJE_PLATE_MM = 0.0          # only storeys at the same stated level (any model) share a plate: the data as
                                # presented (edkjo 2026-11-03); project override `rapport.etasje_plate_mm`
 ETASJE_AVVIK_M = 3.0           # a plate whose geometry sits further than this from its level says so
-BLIKK_STABEL = 30.0            # degrees down onto the exploded stack: thin bands, so it stays tall enough to read
+BLIKK = 42.0                   # degrees down, every picture of a PDF (azimuth MB.AZIMUT): one camera
 NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
 ETASJEBILDE_MM = (ARK_B - 2 * MARG - 2 * FLIS_INN - 80, ARK_H - 2 * MARG - TOPP - LUFT - 2 * FLIS_INN - 14)
 
@@ -1075,7 +1120,7 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
     else:
         farge, legende = {o["g"]: NOYTRAL_ETASJE for o in obj}, ""
     rang = {g_: g["rang"] for g in grupper for g_ in g["g"]}
-    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang, blikk=BLIKK_STABEL)
+    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang, blikk=BLIKK, innfelt=True)
     if not svar:
         return (f'<div class="etasjeside"><section class="flis">{tittel}'
                 f'<div class="tom svak">{esc(E("dashbord_ingen_bilde"))}</div></section></div>')
@@ -1108,7 +1153,7 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
 
 
 # ================================================================ a system per storey: small multiples
-BLIKK_ETASJE = 42.0      # degrees down onto each storey: into the rooms, the walls still read
+BLIKK_ETASJE = BLIKK
 PANEL_MAKS = 11          # panels on a sheet; the legend takes the twelfth cell of a 4 × 3 grid
 PANEL_KOL = 4
 
