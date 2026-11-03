@@ -361,3 +361,5 @@ body {
 /* the model(s) a storey name comes from, on a shared board (edkjo 2026-11-03) */
 .mtag { font-family: var(--lk-skrift-tall); font-weight: 400; font-size: .78em;
         color: var(--lk-svak); letter-spacing: .02em; white-space: nowrap; }
+.lk .ledere .brudd { fill: none; stroke: var(--lk-blekk); stroke-width: 0.3; }
+.lk .bruddmerke { position: absolute; transform: translateY(-50%); font-size: var(--mk-tekst-mini); color: var(--lk-blekk); white-space: nowrap; }

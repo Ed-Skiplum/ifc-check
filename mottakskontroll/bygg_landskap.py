@@ -648,7 +648,8 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
         ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
         ark += [f'<section class="side">{topp}{x}</section>'
                 for x in etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, panelramme)]
-    ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner)}</section>')
+    brudd_m = float((getattr(reg, "rapport", None) or {}).get("etasje_brudd_m", ETASJE_BRUDD_M))
+    ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner, brudd_m)}</section>')
     return "".join(ark)
 
 
@@ -848,7 +849,7 @@ class Tegner:
 
     def __call__(self, labels, farge: dict[str, str], deler: dict[str, str], mm, bakgrunn,
                  rang: dict[str, int] | None = None, blikk: float | None = None, ramme=None,
-                 innfelt: bool = False):
+                 innfelt: bool = False, nivaa_m: dict[str, float] | None = None, brudd: float = 8.0):
         import hashlib
         import shutil
         farge = {**farge, **{d: farge[e] for d, e in deler.items() if e in farge}}
@@ -861,28 +862,35 @@ class Tegner:
         b, h = (int(round(x / 25.4 * DPI)) for x in mm)
         if rang is not None:
             rang = {**rang, **{d: rang[e] for d, e in deler.items() if e in rang}}
+        if nivaa_m is not None:
+            nivaa_m = {**nivaa_m, **{d: nivaa_m[e] for d, e in deler.items() if e in nivaa_m}}
         nokkel = hashlib.sha1(json.dumps([MB.VERSJON, MB.TEGNING, MB.AZIMUT, MB.HOYDE, [(l, self.sha[l]) for l in labels],
                                           sorted(farge.items()), b, h, list(bakgrunn),
                                           sorted((rang or {}).items()), blikk, ramme,
                                           [self.full, self.kjerne, sorted(self.innfelt_farge.items())] if innfelt else None,
+                                          sorted((nivaa_m or {}).items()), brudd, MB.STABEL if rang else None,
                                           ]).encode()).hexdigest()[:16]
         png = self.cache / "maske" / f"bilde_{nokkel}.png"
         anker = png.with_suffix(".json")
         if not png.exists() or (rang is not None and not anker.exists()):
             rgb = {g: MB.hex_rgb(f) for g, f in farge.items()}
-            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn, rang, blikk, ramme)
+            bilde = MB.tegn([(mk, rgb) for mk in sett], b, h, bakgrunn, rang, blikk, ramme, nivaa_m, brudd)
             if bilde is None:
                 return None
             if rang is not None:
                 bilde, ankre = bilde
-                anker.write_text(json.dumps({str(k): v for k, v in ankre.items()}), encoding="utf-8")
+                if nivaa_m is None:
+                    ankre = {"ankre": ankre, "brudd": []}
+                anker.write_text(json.dumps({"ankre": {str(k): v for k, v in ankre["ankre"].items()},
+                                             "brudd": ankre["brudd"]}), encoding="utf-8")
             if innfelt and self.full is not None:
                 bilde = self._innfelt(labels, sett, deler, bilde, bakgrunn)
             bilde.save(png)
         shutil.copyfile(png, self.ut / png.name)
         if rang is None:
             return f"bilder/{png.name}"
-        return f"bilder/{png.name}", {int(k): v for k, v in json.loads(anker.read_text(encoding="utf-8")).items()}
+        a = json.loads(anker.read_text(encoding="utf-8"))
+        return f"bilder/{png.name}", {int(k): v for k, v in a["ankre"].items()}, a["brudd"]
 
 
 def kodetabell(reg, bid: str) -> dict[str, str] | None:
@@ -1018,6 +1026,7 @@ def forbered(reg, r, labels, cache: Path) -> None:
 # ================================================================ storeys: the model's own, exploded
 ETASJE_PLATE_MM = 0.0          # only storeys at the same stated level (any model) share a plate: the data as
                                # presented (edkjo 2026-11-03); project override `rapport.etasje_plate_mm`
+ETASJE_BRUDD_M = 8.0           # above this height over its storey an object's empty height is cut (rapport.etasje_brudd_m)
 ETASJE_AVVIK_M = 3.0           # a plate whose geometry sits further than this from its level says so
 BLIKK = 42.0                   # degrees down, every picture of a PDF (azimuth MB.AZIMUT): one camera
 NOYTRAL_ETASJE = "#b9b39b"     # the per-model stack's objects on paper
@@ -1107,7 +1116,7 @@ def egne_etasjer(grupper: list[dict] | None, flere: bool, kort: dict) -> str:
             f'<table class="etasjeliste"><thead><tr>{hode}</tr></thead><tbody>{"".join(rader)}</tbody></table></section>')
 
 
-def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
+def etasjeark(grupper, obj, deler, labels, kort, tegner, brudd_m: float = 8.0) -> str:
     """The exploded storey view on its own sheet: the stack, each storey labelled in a column on the
     right with its name and level, a hairline from the label to its storey."""
     tittel = f'<div class="flis-hode"><h2 class="tittel">{esc(E("dashbord_etasjer"))}</h2></div>'
@@ -1120,11 +1129,15 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
     else:
         farge, legende = {o["g"]: NOYTRAL_ETASJE for o in obj}, ""
     rang = {g_: g["rang"] for g in grupper for g_ in g["g"]}
-    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang, blikk=BLIKK, innfelt=True)
+    # each object at its height above its own storey's stated level (o["kote"], mm); objects in no
+    # storey stand on their plate
+    nivaa_m = {o["g"]: float(o["kote"]) / 1000.0 for o in obj if o["etasje"] and o["kote"] is not None}
+    svar = tegner(labels, farge, deler, ETASJEBILDE_MM, PAPIR_LYS, rang, blikk=BLIKK, innfelt=True,
+                  nivaa_m=nivaa_m, brudd=brudd_m)
     if not svar:
         return (f'<div class="etasjeside"><section class="flis">{tittel}'
                 f'<div class="tom svak">{esc(E("dashbord_ingen_bilde"))}</div></section></div>')
-    bilde, ankre = svar
+    bilde, ankre, brudd = svar
     b_mm, h_mm = ETASJEBILDE_MM
     px_mm = 25.4 / DPI
     # labels in the right column at their storey's height, pushed apart where they would touch
@@ -1143,12 +1156,22 @@ def etasjeark(grupper, obj, deler, labels, kort, tegner) -> str:
         tekster.append(f'<div class="etasjemerke" style="top:{yl:.2f}mm"><b class="{"svak" if g.get("uten") else ""}">'
                        f'{etasjenavn_html(g)}</b><span class="tall">{kote_tekst(g["kote"])} · {n_(sum(g["per"].values()))}'
                        f'{geometri_tekst(g)}</span></div>')
+    # the cut empty height: a zig-zag between the plate and its band, the real heights beside it
+    brudd_svg, brudd_tekst = [], []
+    for _, x, y, side, fra, til in brudd:
+        x, y = x * px_mm, y * px_mm
+        brudd_svg.append(f'<path class="brudd" d="M{x - 4:.2f} {y:.2f} l1.3 -1.2 l1.3 2.4 l1.3 -2.4 l1.3 2.4 '
+                         f'l1.3 -2.4 l1.3 2.4 l0.2 -0.6"/>')
+        tegn_ = "+" if side == "over" else "−"
+        brudd_tekst.append(f'<div class="bruddmerke tall" style="left:{x + 5:.2f}mm;top:{y:.2f}mm">'
+                           f'{tegn_}{B.m_(abs(fra if side == "over" else til) * 1000)}–'
+                           f'{B.m_(abs(til if side == "over" else fra) * 1000)} m</div>')
     svg = (f'<svg class="ledere" viewBox="0 0 {b_mm + 78:.2f} {h_mm:.2f}" style="width:{b_mm + 78:.2f}mm;'
-           f'height:{h_mm:.2f}mm">{"".join(linjer)}</svg>')
+           f'height:{h_mm:.2f}mm">{"".join(linjer)}{"".join(brudd_svg)}</svg>')
     return (f'<div class="etasjeside"><section class="flis">{tittel}'
             f'<div class="stabel" style="width:{b_mm + 78:.2f}mm;height:{h_mm:.2f}mm">'
             f'<img src="{esc(bilde)}" alt="" style="width:{b_mm:.2f}mm;height:{h_mm:.2f}mm">{svg}'
-            f'<div class="merker" style="left:{b_mm + 3:.2f}mm">{"".join(tekster)}</div></div>'
+            f'<div class="merker" style="left:{b_mm + 3:.2f}mm">{"".join(tekster)}</div>{"".join(brudd_tekst)}</div>'
             + (f'<div class="legende">{legende}</div>' if legende else "") + '</section></div>')
 
 

@@ -145,6 +145,8 @@ picture clears the one below, the whole stack scaled to fit. A plate whose geome
 bottom to 95th percentile top) does not come within 3 m of its level says «geometri ved <top>». Parts of an assembly are drawn as their owner. Objects in no storey are a plate
 of their own at the bottom. On the board over every model the plates are coloured by model.
 
+In the stack every object is drawn at its height above its own storey's stated level, on its storey's plate; where that is more than `rapport.etasje_brudd_m` (default 8 m) the empty height is cut, the object drawn on a band just above (below) its plate with a zig-zag and its real height («+125,89–142,30 m»). It never moves to another plate.
+
 Every picture of a PDF uses one camera: azimuth −45°, 42° down, and one frame (the stack keeps its own height). Each main picture (model tile, NS sheets, stack) carries a small window in its emptiest corner: everything drawn, outliers included, at the same angle, with a rectangle round the area the main picture shows. The frame is the building's core: the objects' centres between 5 and 95 %, widened towards
 the outermost 0.5 % by at most half the core's width, padded a little; what lies further out runs
 off the edge. The build fails when anything on a sheet overflows its box.

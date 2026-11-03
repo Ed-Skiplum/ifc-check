@@ -23,7 +23,8 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 11         # the picture: part of a cached picture's key
+TEGNING = 12        # the picture: part of a cached picture's key
+STABEL = 2          # the exploded stack's own drawing: part of its cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
 OVERSAMPLE = 2
@@ -104,7 +105,8 @@ def _akser(blikk: float | None = None):
 
 def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, hoyde: int,
          bakgrunn: tuple[int, int, int, int] = (0, 0, 0, 0), rang: dict[str, int] | None = None,
-         blikk: float | None = None, ramme: tuple | None = None):
+         blikk: float | None = None, ramme: tuple | None = None,
+         nivaa_m: dict[str, float] | None = None, brudd: float = 8.0):
     """Render the given (meshes, colour per GlobalId) sets in one picture of bredde × hoyde px.
     Objects without a colour are not drawn. Returns a PIL RGBA image; None when nothing is drawn.
 
@@ -114,12 +116,19 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     its own geometry; only the gaps are made, and the frame scales the whole stack to fit. Returns (image, anchors) then, an
     anchor per rank: the right edge and the middle height of its objects in the picture, in px.
 
+    With `nivaa_m` (GlobalId -> its host storey's stated elevation, m) every object is drawn at its
+    height above its own storey, on its rank's plate: the data as presented. Where that height is
+    more than `brudd` metres (or the object lies more than `brudd` below), the empty height is cut:
+    the object sits on a band just above (below) its plate, and the anchors carry a break mark with
+    the real heights. An object without an entry stands on its plate. The result is then
+    (image, {"ankre": anchors, "brudd": [[rank, x, y, "over"|"under", from m, to m], ...]}).
+
     `blikk` replaces the view's elevation (degrees); `ramme` (from `ramme()`) replaces the picture's
     own frame, so several pictures share one view and one scale."""
     from PIL import Image
     r, u, d, lys = _akser(blikk)
     base = sett[0][0]["origo"]
-    deler = []
+    deler, guider_i = [], []
     for mk, farge in sett:
         guid = mk["guid"]
         idx = np.array([i for i, g in enumerate(guid) if str(g) in farge], np.int64)
@@ -132,8 +141,42 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
         V = mk["V"].astype(np.float64) + (mk["origo"] - base)
         nivaa = (np.array([rang.get(str(guid[i]), 0) for i in idx], np.int64)[objekt] if rang is not None else None)
         deler.append([V, mk["F"][tri], rgb[objekt], objekt, nivaa])
+        guider_i.append([str(guid[i]) for i in idx])
     if not deler:
         return None
+    brutt = [None] * len(deler)
+    baandinfo: dict[tuple[int, str], list] = {}
+    if rang is not None and nivaa_m is not None:
+        # each object at its height above its own storey; the empty height above `brudd` cut
+        per_sett = []
+        for n_, (V, F, _, objekt, nivaa) in enumerate(deler):
+            zt = V[F][:, :, 2]
+            start = np.flatnonzero(np.r_[True, objekt[1:] != objekt[:-1]])
+            omin = np.minimum.reduceat(zt.min(1), start)
+            omax = np.maximum.reduceat(zt.max(1), start)
+            ref = np.array([nivaa_m[g] - base[2] if g in nivaa_m else omin[j]
+                            for j, g in enumerate(guider_i[n_])])
+            per_sett.append((start, omin - ref, omax - ref, ref, nivaa[start]))
+            for j in range(len(start)):
+                rmin, rmax = omin[j] - ref[j], omax[j] - ref[j]
+                side = "over" if rmin > brudd else "under" if rmax < -brudd else None
+                if side:
+                    b_ = baandinfo.setdefault((int(nivaa[start][j]), side), [np.inf, -np.inf])
+                    b_[0], b_[1] = min(b_[0], rmin), max(b_[1], rmax)
+        for n_, (start, rmin, rmax, ref, rk) in enumerate(per_sett):
+            V, F, _, objekt, nivaa = deler[n_]
+            skyv = np.zeros(len(start))
+            brk = np.zeros(len(start), bool)
+            for j in range(len(start)):
+                if rmin[j] > brudd:
+                    skyv[j], brk[j] = -(baandinfo[(int(rk[j]), "over")][0] - brudd), True
+                elif rmax[j] < -brudd:
+                    skyv[j], brk[j] = -brudd - baandinfo[(int(rk[j]), "under")][1], True
+            dz = (skyv - ref)[objekt]
+            adj = np.zeros(len(V))
+            adj[F.ravel()] = np.repeat(dz, 3)
+            deler[n_][0] = V + np.stack([np.zeros(len(V)), np.zeros(len(V)), adj], 1)
+            brutt[n_] = brk[objekt]
     if rang is not None:
         # each rank's band IN THE PICTURE (screen height, 2-98 % of its vertices, walls and plan depth
         # included), then each rank lifted so its band clears the band of the rank below by a margin:
@@ -167,7 +210,8 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
         sentre.append(np.stack([np.bincount(objekt, c[:, 0]), np.bincount(objekt, c[:, 1])], 1)[n > 0] / n[n > 0, None])
         if nivaa is not None:
             for k in np.unique(nivaa):
-                sentre_rang.append(np.median(c[nivaa == k], 0))
+                sentre_rang.append(np.percentile(c[nivaa == k], 10, 0))
+                sentre_rang.append(np.percentile(c[nivaa == k], 90, 0))
     S = np.concatenate(sentre)
     lo, hi = kjerne(S)
     # the storey stack keeps every storey's core in frame, however few objects it holds
@@ -220,8 +264,14 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     ankre: dict[int, tuple[float, float]] = {}
     for n in sorted({int(x) for *_, nivaa in deler for x in np.unique(nivaa)}):
         xs, ys = [], []
-        for V, F, _, _, nivaa in deler:
-            f = F[nivaa == n]
+        # the plate's own content where it has any; a rank of broken objects alone anchors on them
+        egen = any(((nivaa == n) & ~brutt[i]).any() for i, (*_, nivaa) in enumerate(deler)
+                   if brutt[i] is not None)
+        for i, (V, F, _, _, nivaa) in enumerate(deler):
+            valg = nivaa == n
+            if egen and brutt[i] is not None:
+                valg = valg & ~brutt[i]
+            f = F[valg]
             if not len(f):
                 continue
             c = V[f[::max(1, len(f) // 100000)]].mean(1)
@@ -229,7 +279,23 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
             ys.append(H - (c @ u * skala + sy))
         x, y = np.concatenate(xs), np.concatenate(ys)
         ankre[n] = (float(np.percentile(x, 98)) / OVERSAMPLE, float(np.median(y)) / OVERSAMPLE)
-    return ut, ankre
+    if nivaa_m is None:
+        return ut, ankre
+    # a break mark per cut band: between the plate and the band, at the band's plan centre
+    merker = []
+    for (n, side), (fra, til) in sorted(baandinfo.items()):
+        punkt = []
+        for i, (V, F, _, _, nivaa) in enumerate(deler):
+            valg = (nivaa == n) & brutt[i]
+            if valg.any():
+                punkt.append(V[F[valg][::max(1, int(valg.sum()) // 50000)]].reshape(-1, 3))
+        P = np.concatenate(punkt)
+        c = P.mean(0)
+        c[2] = (P[:, 2].min() - 0.5 * brudd) if side == "over" else (P[:, 2].max() + 0.5 * brudd)
+        x = (c @ r * skala + sx) / OVERSAMPLE
+        y = (H - (c @ u * skala + sy)) / OVERSAMPLE
+        merker.append([n, float(x), float(y), side, float(fra), float(til)])
+    return ut, {"ankre": ankre, "brudd": merker}
 
 
 def hex_rgb(h: str) -> tuple[int, int, int]:
