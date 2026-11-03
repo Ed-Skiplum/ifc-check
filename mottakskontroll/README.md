@@ -132,7 +132,7 @@ log, which `blokkdata.py` writes only when the project has `typerapport`; withou
 «Ingen data». Fields the register does not measure (Fase without a `fase` block) are left out.
 Etasjer compares the storey register where `forventet.etasjer` has one; without it the tile lists
 the models' own storeys (each object's containing IfcBuildingStorey, from the per-object log),
-top first, with level and count. The per-storey sheets after each NS sheet are small multiples: one picture per storey (the same
+top first, with level and count. On the board over several models the NS 3451 and NS 3457-8 sheets (and their per-storey sheets) come one set per discipline, in the round's order («NS 3451 · ARK», the pill naming the discipline), each with that discipline's objects and codes only and one colour per code for the whole PDF; a single model's PDF names its model the same way. The per-storey sheets after each NS sheet are small multiples: one picture per storey (the same
 storeys as the stack), only that storey's objects, coloured as on the NS sheet, one view (42° down,
 from the south-east) and one frame for every panel of the PDF, both systems; four columns, at most eleven panels and the legend
 on a sheet, more storeys go on the next sheet. Storeys of the models with no counted object are left

@@ -644,10 +644,22 @@ def tavle(R: dict, reg, bd: dict, krav: list[dict], labels: list[str], omfang: s
               versjoner(krav, modeller), klassifisering(typer), kravflis(krav, labels), mmi_flis(modeller, typer),
               forekomster(obj, felt, len(labels) > 1, kort), etasjer(modeller, grupper, kort), flest(typer, kort)]
     ark = [f'<section class="side">{topp}<div class="tavle">{"".join(fliser)}</div></section>']
+    # the classification sheets: on a board over several models one set per discipline (edkjo
+    # 2026-11-03: «split the classification views into one per discipline»), in the round's order,
+    # each code one colour for the whole PDF; a single model's board names the model
+    fagene = list(dict.fromkeys(m["fag"] for m in modeller))
     for bid, tittel in (("systemkode", E("dashbord_ns3451")), ("funksjonskode", E("dashbord_ns3457"))):
-        ark.append(f'<section class="side">{topp}{kodeark(reg, obj, deler, bid, tittel, labels, tegner)}</section>')
-        ark += [f'<section class="side">{topp}{x}</section>'
-                for x in etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, panelramme)]
+        kart = fargekart(reg, obj, bid) if obj is not None and bid in {b["id"] for b in reg.blokker} else None
+        omfang_ = ([(f, [m["label"] for m in modeller if m["fag"] == f]) for f in fagene] if len(labels) > 1
+                   else [(kort[labels[0]], labels)])
+        for navn_, lf in omfang_:
+            of = [o for o in obj if o["m"] in lf] if obj is not None else None
+            gf = fag_grupper(grupper, of, [kort[l] for l in lf]) if grupper else grupper
+            t = f"{tittel} · {navn_}"
+            topp_f = toppfelt(R, navn_) if len(labels) > 1 else topp
+            ark.append(f'<section class="side">{topp_f}{kodeark(reg, of, deler, bid, t, lf, tegner, kart)}</section>')
+            ark += [f'<section class="side">{topp_f}{x}</section>'
+                    for x in etasjekodeark(reg, of, deler, bid, t, lf, gf, bd, tegner, panelramme, kart)]
     brudd_m = float((getattr(reg, "rapport", None) or {}).get("etasje_brudd_m", ETASJE_BRUDD_M))
     ark.append(f'<section class="side">{topp}{etasjeark(grupper, obj, deler, labels, kort, tegner, brudd_m)}</section>')
     return "".join(ark)
@@ -918,7 +930,22 @@ def fra_typenavn(reg, navn: str) -> str | None:
     return lede.group(0) if lede else None
 
 
-def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
+def fargekart(reg, obj, bid: str) -> dict:
+    """The code colours of a PDF: (code, kind) -> colour over every object, so sheets that show part
+    of the objects (one discipline) colour each code alike."""
+    liste, _, _ = koderader(reg, obj, bid)
+    return {(r["kode"], r["art"]): r["farge"] for r in liste}
+
+
+def farg_om(liste, kart: dict | None) -> dict:
+    """Recolour a system's rows by the PDF's code colours; the colour per GlobalId."""
+    if kart:
+        for r in liste:
+            r["farge"] = kart.get((r["kode"], r["art"]), r["farge"])
+    return {g: r["farge"] for r in liste for g in r["g"]}
+
+
+def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner, kart: dict | None = None) -> str:
     """One classification system: the objects by the code they carry at the check's own location
     (the block's reading), the code table's name beside it, and the model coloured by the same rows.
     NS 3457-8 (`funksjonskode`) also takes the code from the type name where the object carries none,
@@ -927,6 +954,7 @@ def kodeark(reg, obj, deler, bid: str, tittel: str, labels, tegner) -> str:
         return (f'<div class="kodeside"><section class="flis kodebilde"><div class="flis-hode"><h2 class="tittel">'
                 f'{esc(tittel)}</h2></div>{tom()}</section><section class="flis kodetabell">{tom()}</section></div>')
     liste, farge, tabell = koderader(reg, obj, bid)
+    farge = farg_om(liste, kart)
     bilde = tegner(labels, farge, deler, KODEBILDE_MM, PAPIR_LYS, blikk=BLIKK, ramme=tegner.kjerne, innfelt=True)
     total = sum(r["n"] for r in liste)
     return kodeside(liste, tabell, bilde, total, tittel)
@@ -1181,7 +1209,8 @@ PANEL_MAKS = 11          # panels on a sheet; the legend takes the twelfth cell 
 PANEL_KOL = 4
 
 
-def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, ramme) -> list[str]:
+def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, ramme,
+                  kart: dict | None = None) -> list[str]:
     """One picture per storey (the exploded stack's storeys), only that storey's objects, coloured by
     the system's rows as on its sheet. One view and one plan scale for every panel of the system,
     the storeys in their order bottom to top; past eleven panels the rest go on the next sheet, the
@@ -1189,6 +1218,7 @@ def etasjekodeark(reg, obj, deler, bid, tittel, labels, grupper, bd, tegner, ram
     if obj is None or not grupper or bid not in {b["id"] for b in reg.blokker}:
         return []
     liste, farge, _ = koderader(reg, obj, bid)
+    farge = farg_om(liste, kart)
     paneler = [g for g in grupper if g["g"]]
     egne = {navn for l in labels for e in (bd[l].get("etasjer") or []) for navn in [e.get("navn")] if navn}
     brukt = {n for g in paneler for n in g["navn"]}
@@ -1270,3 +1300,19 @@ def merk_geometri(grupper: list[dict], tegner, labels, deler) -> None:
 
 def geometri_tekst(g: dict) -> str:
     return f' · {esc(E("dashbord_geometri_ved"))} {B.m_(g["z"] * 1000)}' if g.get("avvik_z") else ""
+
+
+def fag_grupper(grupper: list[dict], obj: list[dict], kort_f: list[str]) -> list[dict]:
+    """The plates as one discipline sees them: its objects only, its storey names; plates it has no
+    object on are left out."""
+    mine = {o["g"] for o in obj}
+    ut = []
+    for g in grupper:
+        gg = [x for x in g["g"] if x in mine]
+        if not gg:
+            continue
+        nm = g.get("navn_m") or {}
+        navn = [n for n in g["navn"] if not nm.get(n) or any(k in kort_f for k in nm[n])] or g["navn"]
+        ut.append({**g, "g": gg, "navn": navn,
+                   "navn_m": {n: [k for k in nm.get(n, []) if k in kort_f] for n in navn} if nm else nm})
+    return ut

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 VERSJON = 1         # the mesh file
-TEGNING = 12        # the picture: part of a cached picture's key
+TEGNING = 13        # the picture: part of a cached picture's key
 STABEL = 2          # the exploded stack's own drawing: part of its cached picture's key
 AZIMUT = -45.0      # degrees from +x (east), counterclockwise: the camera stands south-east
 HOYDE = 30.0        # degrees above the horizon
@@ -221,7 +221,9 @@ def tegn(sett: list[tuple[dict, dict[str, tuple[int, int, int]]]], bredde: int, 
     pad = (hi - lo) * (0.12 if rang is not None else 0.04) + 1.0
     lo, hi = lo - pad, hi + pad
     if ramme is not None:
-        lo, hi = np.asarray(ramme[0], float), np.asarray(ramme[1], float)
+        # frames are in world view coordinates (see `ramme`): shift them into this picture's base
+        av = base @ np.stack([r, u], 1)
+        lo, hi = np.asarray(ramme[0], float) - av, np.asarray(ramme[1], float) - av
     B, H = bredde * OVERSAMPLE, hoyde * OVERSAMPLE
     skala = min(B / (hi[0] - lo[0]), H / (hi[1] - lo[1]))
     sx = (B - skala * (hi[0] - lo[0])) / 2 - skala * lo[0]
@@ -380,7 +382,8 @@ def ramme(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tuple[li
     S = np.array(S)
     lo, hi = kjerne(S)
     pad = (hi - lo) * 0.04 + 1.0
-    return (lo - pad).tolist(), (hi + pad).tolist()
+    av = base @ np.stack([r, u], 1)   # in world view coordinates, so any set of models can use it
+    return (lo - pad + av).tolist(), (hi + pad + av).tolist()
 
 
 def senter_z(mk: dict) -> dict[str, float]:
@@ -398,7 +401,8 @@ def utenfor(sett: list[tuple[dict, dict]], ramme_, blikk: float | None = None) -
     """The GlobalIds whose projected centre falls outside a frame (for the report)."""
     r, u, _, _ = _akser(blikk)
     base = sett[0][0]["origo"]
-    lo, hi = np.asarray(ramme_[0]), np.asarray(ramme_[1])
+    av = base @ np.stack([r, u], 1)
+    lo, hi = np.asarray(ramme_[0]) - av, np.asarray(ramme_[1]) - av
     ut = []
     for mk, farge in sett:
         V = mk["V"].astype(np.float64) + (mk["origo"] - base)
@@ -465,7 +469,8 @@ def ramme_full(sett: list[tuple[dict, dict]], blikk: float | None = None) -> tup
         P = (mk["V"][f].astype(np.float64) + (mk["origo"] - base)) @ np.stack([r, u], 1)
         lo, hi = np.minimum(lo, P.min(0)), np.maximum(hi, P.max(0))
     pad = (hi - lo) * 0.03 + 0.5
-    return (lo - pad).tolist(), (hi + pad).tolist()
+    av = base @ np.stack([r, u], 1)   # in world view coordinates, so any set of models can use it
+    return (lo - pad + av).tolist(), (hi + pad + av).tolist()
 
 
 def _kart(ramme_, B: int, H: int):
