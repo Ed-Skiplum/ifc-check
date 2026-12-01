@@ -206,6 +206,7 @@ etiketter:
   tom_verdi: empty value
   mangler_eller_tom_verdi: missing or empty value
   ugyldig_verdi: invalid value
+  eksport_uten_type: 'missing: Revit exports assemblies (beam systems) without a type'
   gjelder_ikke: not applicable
   uten_grunnlag: no basis
   ingen_objekter: no objects

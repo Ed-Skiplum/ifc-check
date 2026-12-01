@@ -236,6 +236,9 @@ def registerhash(reg: dict) -> str:
     if konfig.KOPI:
         # copies out of the counted set, their tally in `kopier` (2026-11-27)
         h.update(json.dumps(konfig.KOPI, ensure_ascii=False, sort_keys=True).encode())
+    # Assembly levels (2026-12-01, #21): doors and windows counted also as parts, physical
+    # requirements read on an owner's parts, the exporter reason on an untyped Revit assembly.
+    h.update(json.dumps(sorted(konfig.SOM_DEL)).encode() + b" sammensatt 1")
     if reg["y"].get("ikke_telt_typer") or reg["y"].get("ikke_telt_verdi"):
         # the list of the objects the project leaves out (`utelatt_objekter`, 2026-11-18)
         h.update(b"utelatt_objekter 1")
@@ -717,6 +720,15 @@ def mål(label: str, sti: Path, reg: dict) -> dict:
     kun_flate = info["flate"]
     elementer = [f.by_id(i) for i in ids]
     n = len(elementer)
+    # Revit writes no IfcElementAssemblyType for a beam system (12 of 12 measured, 2026-12-01, #21):
+    # an untyped assembly from Revit is reported with that reason, so the designer is not sent
+    # looking for a fix in the model. The requirement itself stays (owner ruling, #21).
+    fn_ = f.header.file_name
+    revit = "revit" in " ".join(str(x) for x in (getattr(fn_, "originating_system", ""),
+                                                 getattr(fn_, "preprocessor_version", ""))).lower()
+
+    def uten_type_aarsak(e_) -> str:
+        return "eksport_uten_type" if revit and e_.is_a("IfcElementAssembly") and konfig.deler(e_) else "mangler"
 
     def navn_(b_: dict) -> str:
         return b_["_sted"].navn if b_.get("_sted") else ""
@@ -821,7 +833,7 @@ def mål(label: str, sti: Path, reg: dict) -> dict:
             tb.sett("mangler")
             utypet_klasse[pr.is_a()] += 1
             if tb.kildenavn:
-                funn["typeobjekt"].append([pr.GlobalId, "", "mangler"])
+                funn["typeobjekt"].append([pr.GlobalId, "", uten_type_aarsak(pr)])
                 husk(pr, "", None)
             continue
         tn_ = (tt.Name or "").strip()
@@ -947,6 +959,25 @@ def mål(label: str, sti: Path, reg: dict) -> dict:
         rad["mengdetype"] = mt + (f" · {enhet}" if enhet else "")
 
         kind, entitet, matnavn, lag = materialer(e, skala_mm)
+        # An owner with no material of its own is a shell (#21: the parts are the physical objects):
+        # its material is read on its parts, and it is met only when every part carries one.
+        dl = konfig.deler(e)
+        deler_uten_mat: list = []
+        if not matnavn and dl:
+            navn_d: list[str] = []
+            for p_ in dl:
+                k_, ent_, mn_, l_ = materialer(p_, skala_mm)
+                if not mn_:
+                    deler_uten_mat.append(p_)
+                    continue
+                if not entitet:
+                    kind, entitet = k_, ent_
+                for x_ in mn_:
+                    if x_ not in navn_d:
+                        navn_d.append(x_)
+                for x_, v_ in l_.items():
+                    lag.setdefault(x_, []).extend(v_)
+            matnavn = navn_d
         if logg_paa:
             o_ = cur[0]
             o_["mn"] = list(matnavn)
@@ -1003,6 +1034,13 @@ def mål(label: str, sti: Path, reg: dict) -> dict:
                 mpb.pluss_mmi_utenfor("mengdeobjekt")
                 if verdier:
                     rad["materiale"] = " + ".join(bra or verdier)
+            elif bra and deler_uten_mat and o.ifc == "materialtilknytning":
+                # a shell whose parts carry material, but not all of them: the owner is not met
+                tekst_ = f"{len(deler_uten_mat)} av {len(dl)} deler uten materiale"
+                mpb.sett("mangler")
+                rad["materiale"] = " + ".join(bra)
+                funn["materiale"].append([gid, tekst_, "mangler"])
+                husk(e, typenavn, st)
             elif bra:
                 mpb.sett("oppfylt", o.navn, bra, tk, "mengdeobjekt")
                 per_klasse[kl]["materialprodukt"] += 1
@@ -1124,6 +1162,28 @@ def mål(label: str, sti: Path, reg: dict) -> dict:
             botte, verdi, arsak = generisk_les(g, e, psets, typet,
                                                {"regel": navneregel(rad.get("mmi", "")),
                                                 "kun_flate": e.id() in kun_flate})
+            if g["art"] == "typenavn" and arsak == "mangler":
+                arsak = uten_type_aarsak(e)
+            elif g["art"] in ("materiallag", "mengdesett") and botte in ("mangler", "avvik") and dl:
+                # A physical requirement on a shell (#21): read on its parts, each by its own
+                # class; the owner is met when every part in scope is. Parts out of scope are not
+                # judged; with none in scope the owner's own reading stands.
+                lest = [(p_, generisk_les(g, p_, ue.get_psets(p_) or {}, lambda p_=p_: egenskaper_typet(p_),
+                                          {"kun_flate": False})) for p_ in dl]
+                lest = [(p_, r_) for p_, r_ in lest if r_[0] != "gjelder_ikke"]
+                if lest:
+                    feil_ = [(p_, r_) for p_, r_ in lest if r_[0] in ("mangler", "avvik")]
+                    if not feil_:
+                        # the distribution shows what the parts carry, as for any other object
+                        verdi = " + ".join(sorted({r_[1] for _, r_ in lest if r_[1]}))[:120]
+                        botte, arsak = "oppfylt", ""
+                    else:
+                        botte = "mangler" if any(r_[0] == "mangler" for _, r_ in feil_) else "avvik"
+                        arsak = "mangler" if botte == "mangler" else "ugyldig"
+                        typer_ = sorted({(ue.get_type(p_).Name if ue.get_type(p_) else p_.is_a()) or p_.is_a()
+                                         for p_, _ in feil_})
+                        verdi = f"{len(feil_)} av {len(lest)} deler: " + ", ".join(typer_[:4]) + \
+                            (" …" if len(typer_) > 4 else "")
             gb = b[g["id"]]
             if botte in ("oppfylt", "avvik"):
                 gb.sett(botte, g["navn"], [verdi], tk)

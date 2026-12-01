@@ -245,6 +245,7 @@ etiketter:
   tom_verdi: tom verdi
   mangler_eller_tom_verdi: mangler eller tom verdi
   ugyldig_verdi: ugyldig verdi
+  eksport_uten_type: 'mangler: Revit eksporterer sammensatte objekter (bjelkesystem) uten type'
   # Words the report prints inside readings and cells (2026-10-30: moved from the code, so the
   # English table standard_en.yaml can carry them).
   gjelder_ikke: gjelder ikke
@@ -365,12 +366,20 @@ standard:
   # structure (storey, space) is not affected. Owner class -> reason.
   ikke_telt_del_av:
     IfcElement: del av et sammensatt objekt, kontrollert gjennom eieren
+  # Products that stay objects of their own when they are parts (2026-12-01, ifc-check #21): a door
+  # or window in a curtain wall is a product with its own type, codes and requirements, so it is
+  # counted like any other door or window, and is not one of its owner's parts. Class -> reason.
+  telt_som_del:
+    IfcDoor: dør, et produkt også som del av et fasadesystem
+    IfcWindow: vindu, et produkt også som del av et fasadesystem
   telte_objekter: >-
     Fysiske objekter med 3D-geometri: IfcElement uten åpninger og andre IfcFeatureElement,
     IfcVirtualElement, IfcGeographicElement (terreng, origo-markører) og IfcBuildingElementPart
     (deler, typet gjennom eierobjektet). Deler av sammensatte objekter (IfcRelAggregates under et
-    IfcElement, som trapp og fasadesystem) telles ikke; eierobjektet telles i stedet. Rom (IfcSpace)
-    telles ikke. Andeler er av dette tallet, i både regneark og PDF.
+    IfcElement, som trapp og fasadesystem) telles ikke; eierobjektet telles i stedet, og fysiske
+    krav (materiale, materiallag, mengder) leses på delene. Dører og vinduer telles som egne objekter
+    også når de er deler. Rom (IfcSpace) telles ikke. Andeler er av dette tallet, i både regneark
+    og PDF.
   navnematching: >-
     Navn på egenskapssett og egenskaper matches uten hensyn til mellomrom og store/små
     bokstaver. Varianten som ble funnet rapporteres.

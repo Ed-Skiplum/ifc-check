@@ -69,7 +69,8 @@ def bygg(prosjekt: Path, runde: Path, cache: Path, ut: Path, kun_standard: bool 
             if d_.get("ett_sted"):
                 blokk[m["label"]] = d_
     AARSAK = {"mangler": ("avvik_mangler", "bad"), "tom": ("tom_verdi", "warn"),
-              "ugyldig": ("ugyldig_verdi", "warn"), "ikke_i_etasje": ("ikke_i_etasje", "warn")}
+              "ugyldig": ("ugyldig_verdi", "warn"), "ikke_i_etasje": ("ikke_i_etasje", "warn"),
+              "eksport_uten_type": ("eksport_uten_type", "bad")}
 
     fg = reg.faggrupper   # from the merged config; empty in a standard-only run
     if not isinstance(fg, dict) or any(not isinstance(v, list) for v in fg.values()):

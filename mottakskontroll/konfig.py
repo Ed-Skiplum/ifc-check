@@ -41,16 +41,18 @@ MAL_MERKE = "<FROM PROJECT"
 PLASSHOLDER = "[WRITE]"
 
 
-def _omfang() -> tuple[str, dict[str, str], dict[str, str]]:
+def _omfang() -> tuple[str, dict[str, str], dict[str, str], dict[str, str]]:
     """The check's scope from standard.yaml `standard`: `fysisk_klasse` (IfcElement), `ikke_telt`
-    (class -> reason) and `ikke_telt_del_av` (owner class -> reason). Read from the standard layer
-    only, so every project gets the same scope."""
+    (class -> reason), `ikke_telt_del_av` (owner class -> reason) and `telt_som_del` (part class
+    counted as an object of its own -> reason). Read from the standard layer only, so every project
+    gets the same scope."""
     std = yaml.safe_load(STANDARD_STI.read_text(encoding="utf-8"))["standard"]
     return (str(std["fysisk_klasse"]), {str(k): str(v) for k, v in std["ikke_telt"].items()},
-            {str(k): str(v) for k, v in (std.get("ikke_telt_del_av") or {}).items()})
+            {str(k): str(v) for k, v in (std.get("ikke_telt_del_av") or {}).items()},
+            {str(k): str(v) for k, v in (std.get("telt_som_del") or {}).items()})
 
 
-FYSISK, IKKE_TELT, DEL_AV = _omfang()
+FYSISK, IKKE_TELT, DEL_AV, SOM_DEL = _omfang()
 # The project's own scope exclusion, by IfcTypeObject name (krav.yaml `ikke_telt_typer`, name ->
 # reason; edkjo 2026-11-02: KNM_ARK's Parking-Adaptive-HC). Set by `sett_omfang`, which `last()`
 # and bep_egenskapskontroll.kjør call before anything is measured.
@@ -187,13 +189,40 @@ def eier(e):
     """The object `e` is a part of, when it is decomposed from one of the `ikke_telt_del_av` owner
     classes through IfcRelAggregates (2026-10-30: a stair flight, stringer or railing of an IfcStair,
     a plate of an IfcCurtainWall, anything in an IfcElementAssembly); else None. A part aggregated
-    into the spatial structure (storey, space) has no such owner."""
+    into the spatial structure (storey, space) has no such owner. A `telt_som_del` class (a door or
+    window in a curtain wall, 2026-12-01) is an object of its own: no owner."""
+    if egen_som_del(e):
+        return None
     for rel in getattr(e, "Decomposes", None) or []:
         if rel.is_a("IfcRelAggregates"):
             o = rel.RelatingObject
             if o is not None and any(o.is_a(k) for k in DEL_AV):
                 return o
     return None
+
+
+def egen_som_del(e) -> bool:
+    """A part class counted as an object of its own (`telt_som_del`: doors, windows)."""
+    return any(e.is_a(k) for k in SOM_DEL)
+
+
+def deler(o) -> list:
+    """The physical parts of owner `o`, at any depth: the IfcElements aggregated below it, minus the
+    `ikke_telt` classes and the `telt_som_del` products, which are objects of their own. Empty for an
+    object that is no owner. The physical requirements (material, layers, quantities) of an owner are
+    read on these (2026-12-01, ifc-check #21: the owner is a shell, the parts are the physical
+    objects)."""
+    if o is None or not any(o.is_a(k) for k in DEL_AV):
+        return []
+    ut = []
+    for rel in getattr(o, "IsDecomposedBy", None) or []:
+        if not rel.is_a("IfcRelAggregates"):
+            continue
+        for c in rel.RelatedObjects or []:
+            if c.is_a(FYSISK) and utelatt(c) is None and not egen_som_del(c):
+                ut.append(c)
+                ut.extend(deler(c))
+    return ut
 
 
 def utelatt_type(e) -> str | None:

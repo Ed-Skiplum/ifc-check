@@ -85,6 +85,9 @@ def konfig_nokkel(ps: dict | None, fagkoder: list[str], rot: Path | None = None)
     if konfig.KOPI:
         # copies out of the counted set (2026-11-27); absent when no marker is configured
         h.update(json.dumps(konfig.KOPI, ensure_ascii=False, sort_keys=True).encode())
+    if konfig.SOM_DEL:
+        # doors and windows in a curtain wall counted as objects of their own (2026-12-01, #21)
+        h.update(json.dumps(sorted(konfig.SOM_DEL)).encode())
     for e in (ps or {}).get("egenskaper") or []:
         if e.get("kodetabell"):
             h.update(stier.tabell_sti(e["kodetabell"], rot).read_bytes())
@@ -191,6 +194,8 @@ def telte(sti: Path, f=None, label: str | None = None) -> tuple[list[int], dict]
         if o is None or not any(o.is_a(k) for k in konfig.DEL_AV):
             continue
         for c in rel.RelatedObjects or []:
+            if konfig.egen_som_del(c):
+                continue   # a door or window in a curtain wall: an object of its own (`telt_som_del`)
             eier_av[c.id()] = o.id()
             deler[o.id()].append(c.id())
     fys = df.entity.isin(subtypes_of(konfig.FYSISK, m.schema))
@@ -258,6 +263,8 @@ def telte(sti: Path, f=None, label: str | None = None) -> tuple[list[int], dict]
     grunnlag = f"ifcfast {ifcfast.__version__} has_body, {konfig.FYSISK} uten {', '.join(konfig.IKKE_TELT)}"
     if konfig.DEL_AV:
         grunnlag += f" og deler av {', '.join(konfig.DEL_AV)} (IfcRelAggregates)"
+        if konfig.SOM_DEL:
+            grunnlag += f", men {', '.join(konfig.SOM_DEL)} telles også som del"
     if konfig.IKKE_TELT_TYPER:
         grunnlag += f", uten typene {', '.join(konfig.IKKE_TELT_TYPER)} (prosjektet)"
     for r in konfig.IKKE_TELT_VERDI:
