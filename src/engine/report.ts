@@ -181,7 +181,6 @@ function source(navn: string, n: number | null, lag: ReportLayer = "standard"): 
   return { navn, lag, n, foretrukket: true };
 }
 
-/** Count values into a fordeling, most frequent first, then by value. */
 /** Where a typed object's type comes from: its own link, or its parent's. */
 function typedSources(own: number, viaParent: number): ReportSource[] {
   const kilder = [source("IfcRelDefinesByType", own)];
@@ -189,6 +188,7 @@ function typedSources(own: number, viaParent: number): ReportSource[] {
   return kilder;
 }
 
+/** Count values into a fordeling, most frequent first, then by value. */
 function tallyValues(
   values: Iterable<string | null>,
   flag: (value: string | null, n: number) => ReportFlag = () => "",
