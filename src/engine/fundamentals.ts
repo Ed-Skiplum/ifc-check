@@ -24,6 +24,7 @@
  * cardinality operator, so no version of an .ids file reaches them.
  */
 
+import { typedThroughParent } from "./nested-type.ts";
 import type {
   CheckResult,
   CheckSeverity,
@@ -99,7 +100,7 @@ const DETAIL_EN: Record<DetailCode, (p: Record<string, string | number>) => stri
   "distinct-elevations": (p) => `${p.distinct} distinct elevation(s) across ${p.total} storeys`,
   "distinct-guids": (p) => `${p.distinct} distinct GlobalId across ${p.total} products`,
   named: (p) => `${p.good} of ${p.total} elements carry a name`,
-  typed: (p) => `${p.good} of ${p.total} elements linked to a type`,
+  typed: (p) => `${p.good} of ${p.total} elements linked to a type` + (p.via ? `, ${p.via} through their parent` : ""),
   "real-type-name": (p) => `${p.good} of ${p.total} typed elements have a real type name`,
   "single-instance-types": (p) => `${p.n} of ${p.total} types used by exactly one element`,
   "types-used": (p) => `${p.good} of ${p.total} declared type objects are used by an element`,
@@ -503,18 +504,25 @@ function checkNamed(products: ProductRow[]): CheckResult {
 /** ADVISORY. A work model has no types because it is a work model. Typing is
  *  a state a model reaches, not a property a valid IFC must already have, and
  *  a project that requires it says so in its ruleset — which is where the
- *  Avvik for it belongs. */
-function checkTyped(products: ProductRow[]): CheckResult {
+ *  Avvik for it belongs. A part of a typed element is not missing a type
+ *  (`nested-type.ts`): it stays in `applicable` and counts as satisfied. */
+function checkTyped(products: ProductRow[], graph: IfcGraph): CheckResult {
+  const viaParent = typedThroughParent(graph);
   const findings = products
-    .filter((p) => !p.typed)
+    .filter((p) => !p.typed && !viaParent.has(p.guid))
     .map((p) => finding(p, "no-type"));
+  const via = products.filter((p) => !p.typed).length - findings.length;
   return result(
     "element-typed",
     "advisory",
     products.length,
     findings,
     share(products.length - findings.length, products.length),
-    line("typed", { good: products.length - findings.length, total: products.length }),
+    line("typed", {
+      good: products.length - findings.length,
+      total: products.length,
+      ...(via > 0 ? { via } : {}),
+    }),
   );
 }
 
@@ -717,7 +725,7 @@ export function runFundamentals(
     checkStoreyElevation(graph, summary),
     checkGuidUnique(graph, excluded),
     checkNamed(products),
-    checkTyped(products),
+    checkTyped(products, graph),
     checkTypeNames(products),
     checkSingleInstanceTypes(products),
     checkUnusedTypes(graph),

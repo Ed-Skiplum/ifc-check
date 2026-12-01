@@ -264,13 +264,15 @@ function lesRad(def: BlokkDef, row: ReportRow | null): Lesing {
 
 /** Typeobjekt over every product row of the file, as the Python block reads
  *  it: a type with a name is oppfylt, a type without one avvik, no type
- *  mangler; its values are the types by class and name. */
+ *  mangler; its values are the types by class and name. A part of a typed
+ *  element has no type to miss and is oppfylt (`typedByParent`). */
 function lesTypeobjekt(profile: ModelProfile | undefined): Lesing {
   const rows = profile?.rows;
   if (!rows || rows.some((r) => r.typed === undefined)) return { verdikt: "ukjent", rad: null };
   let navngitt = 0;
   const typer = new Set<string>();
   for (const r of rows) {
+    if (r.typedByParent) navngitt++;
     if (!r.typed) continue;
     const navn = (r.typeName ?? "").trim();
     if (navn) navngitt++;
@@ -442,7 +444,7 @@ function lesKpi(profile: ModelProfile | undefined): Kpi[] {
     const typede = [...per.values()].reduce((s, c) => s + c, 0);
     const en = [...per.values()].filter((c) => c === 1).length;
     const nAlle = rows.length;
-    const utypet = nAlle - typede;
+    const utypet = nAlle - typede - rows.filter((r) => r.typedByParent).length;
     tall.antall_typer = typer;
     tall.instanser_per_type_alle = typer ? typede / typer : null;
     tall.typer_med_en_instans_alle = typer ? pct(en, typer) : null;

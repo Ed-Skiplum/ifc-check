@@ -38,6 +38,9 @@ export interface ProductRowLite {
   typeName?: string | null;
   /** `ProductRow.typed` — an IfcRelDefinesByType reached this element. */
   typed?: boolean;
+  /** Not typed itself, but part of an element that is (`nested-type.ts`): a
+   *  typed-instances score counts it as typed. */
+  typedByParent?: boolean;
   /** `ProductRow.type_source`, verbatim from the parser. */
   typeSource?: string;
   /** `ProductRow.type_guid` — the GlobalId of the type object, null when the

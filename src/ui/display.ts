@@ -133,7 +133,10 @@ export function detailText(detail: DetailLine, lang: Lang, fallback: string): st
     case "named":
       return of("good", "total", nb ? "objekter med navn" : "elements carry a name");
     case "typed":
-      return of("good", "total", nb ? "objekter med typeobjekt" : "elements linked to a type");
+      return (
+        of("good", "total", nb ? "objekter med typeobjekt" : "elements linked to a type") +
+        (p.via ? (nb ? `, ${n("via")} via overordnet objekt` : `, ${n("via")} through their parent`) : "")
+      );
     case "real-type-name":
       return of("good", "total", nb ? "typede objekter med typenavn" : "typed elements have a real type name");
     case "single-instance-types":

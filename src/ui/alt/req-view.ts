@@ -88,6 +88,11 @@ export function secondFigure(req: Requirement, lang: Lang): { label: string; fig
 /** What a value of a fordeling opens: the type or storey it names where the
  *  row is about types or storeys, else the objects the rule read it on. */
 export function valueFocus(row: ReportRow, value: string | null, model: ModelEntry): Focus | null {
+  // Mangler opens the findings, not every object without a type of its own:
+  // a part of a typed element has none and is not missing one.
+  if (row.mapping === undefined && row.id === "element-typed" && value === null) {
+    return { kind: "check", checkId: row.id };
+  }
   if (row.mapping === undefined && (row.id === "element-typed" || row.id === "single-instance-types")) {
     if (value === "") return null;
     return { kind: "type", typeName: value };

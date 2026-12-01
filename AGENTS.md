@@ -189,7 +189,7 @@ stage. Because they are universal they are judged with no ruleset loaded.
 | `storey-elevation` — storeys must sit at distinct elevations | deviation |
 | `guid-unique` | deviation |
 | `element-named` | advisory |
-| `element-typed` | advisory |
+| `element-typed` — an untyped part of a typed element is not missing a type (`nested-type.ts`, 2026-12-01): listed, in the denominator, counted as satisfied. The extended `element-typed` rule and the browser PDF (`typedByParent`) read the same helper | advisory |
 | `type-name-placeholder` | advisory |
 | `single-instance-types` (review) | advisory |
 | `type-unused` — a declared type object no element uses | advisory |
@@ -3565,7 +3565,9 @@ copy-object exclusions reach the fundamentals as in the browser worker.
   storeys (incl. 0-count) for `storey-containment`; building for
   `storey-in-building`; elevation in m (3 decimals) for `storey-elevation`;
   GlobalId multiplicity in objects for `guid-unique` (`"1"`, `"2"`...);
-  names, type names (`""` = typed, unnamed type), materials (an object with
+  names, type names (`""` = typed, unnamed type; an object typed through its
+  parent has none and is not listed, its `kilder` row is `IfcRelAggregates`,
+  so the source counts sum to `oppfylt`), materials (an object with
   several counts under each); instances per declared type Name for
   `type-unused` (0 flagged); `green` / `yellow` / `red` / `far-from-model` for
   `mesh-placement`; the value read for code-lookup, the copy-object mapping

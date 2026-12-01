@@ -182,6 +182,13 @@ function source(navn: string, n: number | null, lag: ReportLayer = "standard"): 
 }
 
 /** Count values into a fordeling, most frequent first, then by value. */
+/** Where a typed object's type comes from: its own link, or its parent's. */
+function typedSources(own: number, viaParent: number): ReportSource[] {
+  const kilder = [source("IfcRelDefinesByType", own)];
+  if (viaParent > 0) kilder.push({ ...source("IfcRelAggregates", viaParent), foretrukket: false });
+  return kilder;
+}
+
 function tallyValues(
   values: Iterable<string | null>,
   flag: (value: string | null, n: number) => ReportFlag = () => "",
@@ -420,16 +427,27 @@ function fundamentalRow(
         ),
       };
 
-    case "element-typed":
+    case "element-typed": {
+      // The check's own findings, so the null row is exactly them.
+      const missing = new Set(check.findings.map((x) => x.guid));
+      const own = inScope.filter((p) => p.typed).length;
       return {
         ...base,
-        dekning: products(a - f, 0, f, source("IfcRelDefinesByType", a - f)),
-        // Untyped = null (mangler); typed with an unnamed type = "".
+        dekning: {
+          ...products(a - f, 0, f, source("IfcRelDefinesByType", own)),
+          kilder: typedSources(own, a - f - own),
+        },
+        // Untyped = null (mangler); typed with an unnamed type = "". An object
+        // typed through its parent has no type of its own to list: it is the
+        // IfcRelAggregates source above, and neither a value nor a mangler.
         fordeling: tallyValues(
-          inScope.map((p) => (p.typed ? (p.type_name ?? "") : null)),
+          inScope
+            .filter((p) => p.typed || missing.has(p.guid))
+            .map((p) => (p.typed ? (p.type_name ?? "") : null)),
           (v) => (v === null ? "mangler" : ""),
         ),
       };
+    }
 
     case "type-name-placeholder": {
       const flagged = new Set(check.findings.map((x) => String(x.params?.typeName ?? "")));
@@ -706,7 +724,9 @@ function ruleRow(rule: Rule, result: RuleResult, model: ReportModel, excludedAny
       const s = sourceOf(check.source);
       kilder = [{ ...s, n: cov ? cov.sourceHits : null, foretrukket: true }];
     } else if (check.type === "element-typed") {
-      kilder = [source("IfcRelDefinesByType", cov ? cov.sourceHits : null)];
+      kilder = cov
+        ? typedSources(cov.sourceHits, cov.met - cov.sourceHits)
+        : [source("IfcRelDefinesByType", null)];
     } else if (check.type === "type-name") {
       kilder = [{ ...source("Name", cov ? cov.sourceHits : null), foretrukket: true }];
     } else if (check.type === "type-usage-count") {

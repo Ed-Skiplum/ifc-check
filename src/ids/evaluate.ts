@@ -25,6 +25,7 @@ import { entityNameValue } from "./emit.ts";
 import { isEnabled } from "./export.ts";
 import { IGNORED_REASON, copyVerdict, everyOwnerName, modelFact, modelLabel, roleRule, ruleRole, storeyPolicy } from "./models.ts";
 import { CODE_LISTS, CODE_LIST_IDS, type CodeList } from "../codelists/index.ts";
+import { typedThroughParent } from "../engine/nested-type.ts";
 import { agrees, fitsPart, tfmMatcher } from "../engine/tfm.ts";
 import { matchStoreys, resolveStoreyRules } from "../engine/storey-config.ts";
 import type {
@@ -2137,8 +2138,11 @@ function evaluateRule(
 
     if (check.type === "element-typed") {
       if (spatial) spatialOnly(spatial, "type linkage");
+      // A part of a typed element is not missing a type (nested-type.ts).
+      const viaParent = typedThroughParent(graph);
+      const own = applicable.filter((p) => p.typed).length;
       const findings = applicable
-        .filter((p) => !p.typed)
+        .filter((p) => !p.typed && !viaParent.has(p.guid))
         .map((p) => ({
           guid: p.guid,
           entity: p.entity,
@@ -2146,19 +2150,22 @@ function evaluateRule(
           reason: "no type object",
           code: "no-type",
         }));
+      const via = applicable.length - findings.length - own;
       return {
         ...base,
         state: findings.length === 0 ? "pass" : "fail",
         applicable: applicable.length,
         failed: findings.length,
         findings: cap(findings, maxFindings),
-        detail: `${applicable.length - findings.length} of ${applicable.length} elements are linked to a type`,
+        detail:
+          `${applicable.length - findings.length} of ${applicable.length} elements are linked to a type` +
+          (via > 0 ? `, ${via} through their parent` : ""),
         notes: notes.length ? notes : undefined,
         coverage: {
           met: applicable.length - findings.length,
           deviating: 0,
           missing: findings.length,
-          sourceHits: applicable.length - findings.length,
+          sourceHits: own,
         },
       };
     }

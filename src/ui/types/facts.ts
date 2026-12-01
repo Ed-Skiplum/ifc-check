@@ -19,6 +19,7 @@
 
 import type { IfcGraph } from "../../engine/types";
 import { elementMaterialNames } from "../../engine/fundamentals.ts";
+import { typedThroughParent } from "../../engine/nested-type.ts";
 import type { ModelProfile, ProductRowLite } from "../profile";
 
 /**
@@ -50,6 +51,8 @@ export function withTypeFacts(profile: ModelProfile, graph: IfcGraph): ModelProf
     parentOf.set(a.child_guid, { guid: a.parent_guid, kind: a.parent_kind });
   }
 
+  const viaParent = typedThroughParent(graph);
+
   // Layer-set names plus directly associated IfcMaterial (#5), the same set
   // `element-material` judges, so the KPI and the object panel agree with it.
   const materialNames = elementMaterialNames(graph);
@@ -64,6 +67,7 @@ export function withTypeFacts(profile: ModelProfile, graph: IfcGraph): ModelProf
       ...row,
       typeName: product.type_name,
       typed: product.typed,
+      typedByParent: viaParent.has(row.guid),
       typeSource: product.type_source,
       typeGuid: product.type_guid ?? null,
       typeEntity: product.type_guid ? (typeEntityOf.get(product.type_guid) ?? null) : null,

@@ -163,6 +163,8 @@ import {
 import { shapeOf } from "../src/ui/room-plan.ts";
 import { profileOf } from "../src/storage/rehydrate.ts";
 import { withTypeFacts } from "../src/ui/types/facts.ts";
+import { typedThroughParent } from "../src/engine/nested-type.ts";
+import { modelKpis } from "../src/engine/kpis.ts";
 import { beregn, SENTINEL } from "../src/mottakskontroll/beregn.ts";
 import { htmlModell, htmlProsjekt } from "../src/mottakskontroll/html.ts";
 import { BLOKKER, ETIKETTER, KPI_TITLER, SEKSJONER, VERDIKT_ORD } from "../src/mottakskontroll/standard.ts";
@@ -3068,6 +3070,7 @@ async function cmdSelftest(): Promise<number> {
 
   await xlsxSelftest(record);
   configSelftest(record);
+  await nestedTypeSelftest(record);
   mottakskontrollSelftest(record);
   setupWalkSelftest(record);
   tfmSelftest(record);
@@ -5010,6 +5013,160 @@ async function xlsxSelftest(record: Record_): Promise<void> {
     const validation = await validateIds(xml, `${name}.ids`);
     record(`.ids export of ${name} is valid against the IDS XSD`, "valid", validation.valid ? "valid" : JSON.stringify(validation.errors).slice(0, 300));
   }
+}
+
+/** A part of a typed element is not missing a type, on every surface that
+ *  scores typed instances (2026-12-01, `nested-type.ts`). */
+async function nestedTypeSelftest(record: Record_): Promise<void> {
+  // scripts/ts-resolve.mjs, registered above, lets node load this .ts file.
+  const { valueFocus } = await import("../src/ui/alt/req-view.ts");
+  type Row = { guid: string; entity: string; parent: string | null; type: string | null };
+  const row = (guid: string, entity: string, parent: string | null = null, type: string | null = null): Row => ({ guid, entity, parent, type });
+  const graphOf = (rows: Row[]) =>
+    ({
+      schema: "IFC4", project_name: null,
+      products: rows.map((r) => ({
+        guid: r.guid, entity: r.entity, name: r.guid, predefined_type: null, object_type: null, tag: null,
+        storey_guid: "s1", parent_guid: r.parent, type_name: r.type, type_source: r.type === null ? "none" : "ifctype",
+        typed: r.type !== null, type_guid: r.type === null ? null : `t-${r.type}`, materials: [], layer_set: null,
+        is_external: null, fire_rating: null, load_bearing: null,
+      })),
+      storeys: [{ guid: "s1", name: "Plan 1", elevation: 0, building_guid: null }],
+      sites: [], buildings: [], projects: [], spaces: [], contained_in: [],
+      aggregates: rows.filter((r) => r.parent !== null).map((r) => ({ child_guid: r.guid, parent_guid: r.parent, parent_kind: "product" })),
+      storey_building: [], voids: [], psets: [], classifications: [], quantities: [], materials: [],
+      type_objects: [...new Set(rows.flatMap((r) => (r.type === null ? [] : [r.type])))].map((name, i) => ({
+        guid: `t-${name}`, entity: "IfcTypeProduct", name, step_id: i + 1,
+      })),
+    }) as unknown as IfcGraph;
+  const summary = {
+    schema: "IFC4", length_unit: "METRE", unit_scale: 1, unit_resolved: true, authoring_app: null,
+    project_name: null, duplicate_step_ids: 0, products: 0, storeys: 1, warnings: [], tables: {},
+  } as unknown as IfcSummary;
+  const ruleset = {
+    ...SAMPLE_RULESET,
+    rules: [{ id: "typed-rule", kind: "extended", name: "Typed", select: { entity: { group: "physicalElement" } }, check: { type: "element-typed" } }],
+  } as unknown as Ruleset;
+  const file = "m.ifc";
+  const surfaces = (rows: Row[]) => {
+    const graph = graphOf(rows);
+    const evaluation = evaluateRuleset(ruleset, graph as unknown as ModelGraph, summary as unknown as ModelSummary, file);
+    const checks = runFundamentals(graph, summary);
+    const check = checks.find((c) => c.id === "element-typed")!;
+    const report = reportRows({ model: { file, schema: "IFC4", sha256: "" }, graph, summary, checks, ruleset, evaluation });
+    const profile = withTypeFacts(profileOf(graph), graph);
+    const modell = beregn([{ fileName: file, rows: report, summary, profile }], ruleset, "2026-12-01").modeller[0];
+    const blokk = modell.blokker.find((b) => b.id === "typeobjekt")!;
+    const kpis = modelKpis({ summary, checks, sizeBytes: 0, storeys: 1, products: profile.rows });
+    const rowText = (id: string) => {
+      const r = report.find((x) => x.id === id)!;
+      const d = r.dekning;
+      return (
+        `${d.oppfylt}+${d.avvik}+${d.mangler}=${d.grunnlag} ` +
+        d.kilder.map((k) => `${k.navn}:${k.n}`).join(",") +
+        (r.fordeling ? ` ${r.fordeling.map((v) => `${v.verdi}:${v.n}`).join(",")}` : "")
+      );
+    };
+    return {
+      check,
+      rule: evaluation.results.find((r) => r.ruleId === "typed-rule")!,
+      rule_row: rowText("typed-rule"),
+      fundamental_row: rowText("element-typed"),
+      kpi: kpis.untyped,
+      pdf: `${blokk.verdikt} ${blokk.rad!.tilstede.join("/")} ${modell.kpi.find((k) => k.id === "utypede_instanser")!.tekst}`,
+      untyped_rows: profile.rows.filter((r) => !r.typed).length,
+      listed: profile.rows.length,
+      report,
+    };
+  };
+  const guids = (findings: readonly { guid: string }[]) => findings.map((f) => f.guid).join(",") || "none";
+
+  // One case per line: the rows, and the objects that stay a finding.
+  const cases: [string, Row[], string][] = [
+    ["an untyped part under a typed parent is satisfied", [row("a", "IfcElementAssembly", null, "A"), row("p", "IfcPlate", "a")], "none"],
+    [
+      "two levels, only the top typed: both levels are satisfied",
+      [row("a", "IfcStair", null, "A"), row("m", "IfcStairFlight", "a"), row("p", "IfcMember", "m")],
+      "none",
+    ],
+    ["untyped under untyped, all the way up, stays a finding", [row("a", "IfcElementAssembly"), row("m", "IfcMember", "a"), row("p", "IfcPlate", "m")], "a,m,p"],
+    ["a parent missing from the rows ends the chain", [row("p", "IfcPlate", "gone")], "p"],
+    ["a loop ends the chain", [row("a", "IfcMember", "b"), row("b", "IfcMember", "a"), row("c", "IfcMember", "c")], "a,b,c"],
+    ["a storey is not a parent to be typed through", [row("p", "IfcWall", "s1")], "p"],
+    [
+      "a typed space is not a parent to be typed through, nor above an untyped element",
+      [row("r", "IfcSpace", null, "R"), row("a", "IfcElementAssembly", "r"), row("p", "IfcFurniture", "a")],
+      "a,p",
+    ],
+    ["a typed part under an untyped parent: the parent alone is a finding", [row("a", "IfcCurtainWall"), row("p", "IfcPlate", "a", "P")], "a"],
+  ];
+  for (const [name, rows, expected] of cases) {
+    const s = surfaces(rows);
+    record(
+      `nested type: ${name}, on the check, the rule, the KPI and the rows`,
+      `check ${expected} | rule ${expected} | kpi N | mangler N N | of ${rows.length} ${rows.filter((r) => r.entity !== "IfcSpace").length}`.replaceAll(
+        "N",
+        String(expected === "none" ? 0 : expected.split(",").length),
+      ),
+      `check ${guids(s.check.findings)} | rule ${guids(s.rule.findings)} | kpi ${s.kpi} | mangler ` +
+        ["element-typed", "typed-rule"].map((id) => s.report.find((r) => r.id === id)!.dekning.mangler).join(" ") +
+        ` | of ${s.check.applicable} ${s.rule.applicable}`,
+    );
+  }
+  record(
+    "nested type: the parent of a row with no aggregates entry is its own parent_guid",
+    "p",
+    [...typedThroughParent({ products: graphOf([row("a", "IfcBeam", null, "A"), row("p", "IfcPlate", "a")]).products })].join(","),
+  );
+  record(
+    "nested type: the aggregates table alone gives the parent",
+    "p",
+    [
+      ...typedThroughParent({
+        products: graphOf([row("a", "IfcBeam", null, "A"), row("p", "IfcPlate")]).products,
+        aggregates: [{ child_guid: "p", parent_guid: "a" }],
+      }),
+    ].join(","),
+  );
+  record(
+    "nested type: a storey with a product row and a type is still not an element",
+    "none",
+    [...typedThroughParent(graphOf([row("s", "IfcBuildingStorey", null, "S"), row("p", "IfcWall", "s")]))].join(",") || "none",
+  );
+
+  const full = surfaces([row("a", "IfcStair", null, "A"), row("m", "IfcStairFlight", "a"), row("p", "IfcMember", "m"), row("q", "IfcWall", null, "Q")]);
+  record(
+    "nested type: 100 % is reachable, and nothing is dropped (check, rule)",
+    "pass 4 of 4 elements linked to a type, 2 through their parent | pass 4 of 4 elements are linked to a type, 2 through their parent",
+    `${full.check.state} ${full.check.detail} | ${full.rule.state} ${full.rule.detail}`,
+  );
+  record(
+    "nested type: the Norwegian detail line names the parts",
+    "4 av 4 objekter med typeobjekt, 2 via overordnet objekt",
+    detailText(full.check.detailLine, "nb", "").replace(/\s/g, " "),
+  );
+  record(
+    "nested type: the report rows count the parts as oppfylt and say where from",
+    "4+0+0=4 IfcRelDefinesByType:2,IfcRelAggregates:2 A:1,Q:1 | 4+0+0=4 IfcRelDefinesByType:2,IfcRelAggregates:2",
+    `${full.fundamental_row} | ${full.rule_row}`,
+  );
+  record("nested type: the PDF's Typeobjekt and Utypede instanser", "oppfylt 4/4 0", full.pdf);
+  record("nested type: the profile still lists every object, untyped ones as untyped", "4 2", `${full.listed} ${full.untyped_rows}`);
+
+  const mixed = surfaces([row("a", "IfcStair", null, "A"), row("m", "IfcStairFlight", "a"), row("u", "IfcWall")]);
+  record(
+    "nested type: one real finding beside a satisfied part",
+    "2+0+1=3 IfcRelDefinesByType:1,IfcRelAggregates:1 null:1,A:1 | kan_brukes 2/3 1",
+    `${mixed.fundamental_row} | ${mixed.pdf}`,
+  );
+  record(
+    "nested type: the Mangler value opens the findings, not every untyped object",
+    "check:element-typed type:A",
+    [null, "A"]
+      .map((v) => valueFocus(mixed.report.find((r) => r.id === "element-typed")!, v, {} as never))
+      .map((f) => (f?.kind === "check" ? `check:${f.checkId}` : f?.kind === "type" ? `type:${f.typeName}` : String(f?.kind)))
+      .join(" "),
+  );
 }
 
 /** The rules #7 added to the model, each on a small synthetic graph. */
