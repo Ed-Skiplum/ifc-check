@@ -14,10 +14,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Ruleset } from "./ids/types.ts";
-import { AppBar, LangToggle, SetupToggle } from "./ui/AppBar";
+import { AccountControl, AppBar, LangToggle, SetupToggle } from "./ui/AppBar";
+import { useAccount } from "./account/useAccount";
+import { signInUrl } from "./account/konto";
+import { removeFromAccount, saveToAccount, syncOnSignIn, type Versions } from "./account/hosted-ruleset";
 import { t } from "./ui/i18n";
-import { FIRST_MAPPING_STEP, SetupPage, type SetupStep } from "./ui/SetupPage";
-import { forgetSavedRuleset, readSavedRuleset, writeSavedRuleset } from "./storage/saved-ruleset";
+import { BUTTON } from "./ui/oppsett/Krav";
+import { EMPTY_OPPSETT, OppsettPage, type OppsettState } from "./ui/oppsett/OppsettPage";
+import { forgetSavedRuleset } from "./storage/saved-ruleset";
 import { kpiClaims } from "./ui/claims";
 import { chooseFocus, useCrossFilter, type ModelView } from "./ui/cross-filter";
 import { originOfFocus } from "./ui/origins";
@@ -54,17 +58,30 @@ const EMPTY_RULESET: Ruleset = {
   rules: [],
 };
 
+/** Inside an iframe (skiplum.com/uttun/verktoy/ifc-check): the host's frame
+ *  already names the tool, so the app bar does not name it again. A parent
+ *  that refuses the look counts as a host. */
+const EMBEDDED = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
 export default function App() {
   const [view, setView] = useHashView();
   const { models, addFiles, removeModel, clearModels, clearCache, applyRuleset, applyIds, openCached, requestPsets } =
     useModels();
-  // The ruleset «Lagre oppsett» kept, read once, before the first render.
-  const [saved] = useState(readSavedRuleset);
+  // No browser copy of the ruleset (edkjo 2026-10-06: a setup from an earlier
+  // session came back unasked). One left by an older build is dropped; a
+  // click that would lose the setup asks first (`guardReset`).
+  useEffect(() => forgetSavedRuleset(), []);
   // The Prosjekt tab's `.ids`: run as written, apart from the ruleset.
   const [ids, setIds] = useState<IdsSession | null>(null);
   const [idsError, setIdsError] = useState<string | null>(null);
-  const [ruleset, setRuleset] = useState<Ruleset | null>(saved?.ruleset ?? null);
-  const [rulesetName, setRulesetName] = useState<string | null>(saved?.fileName ?? null);
+  const [ruleset, setRuleset] = useState<Ruleset | null>(null);
+  const [rulesetName, setRulesetName] = useState<string | null>(null);
   const [rulesetError, setRulesetError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(0);
   // Cross-filter and selection live HERE, above both the boards and the
@@ -72,6 +89,16 @@ export default function App() {
   // views of one selection. Held per model id, so two files on screen do not
   // share a filter.
   const cross = useCrossFilter();
+  // The Skiplum account: asked on load and on focus, never awaited.
+  const { konto, account, signOut } = useAccount();
+  const accountControl = (
+    <AccountControl
+      lang={view.lang}
+      account={account}
+      signInHref={konto ? signInUrl(konto.base, window.location.href) : null}
+      onSignOut={signOut}
+    />
+  );
 
   /* ── One model on the board at a time ───────────────────────────────────
    *
@@ -135,17 +162,75 @@ export default function App() {
     } else delete root.dataset.design;
   }, [view.design]);
 
-  // The saved ruleset goes to the models as a loaded one would; the models
-  // restored from the cache are evaluated against it as they arrive.
+  /* ── The saved ruleset follows the account ──────────────────────────────
+   *
+   * Signed in with hosted state only (`account/hosted-ruleset.ts`); else
+   * nothing is kept past the page. On sign-in the account's newest ruleset
+   * is put on screen, so a returning user lands with the setup in place on
+   * any device, unless the ruleset was touched since the page opened: an
+   * edit on screen is never replaced. A write the platform refused shows its
+   * answer in the error band (`accountError`). */
+  const hostedOrg =
+    konto && account.kind === "signed-in" && account.org?.hostedState ? account.org.id : null;
+  const syncedFor = useRef<string | null>(null);
+  const accountVersions = useRef<Versions>(new Map());
+  // The key of the account document on screen: «Fjern» removes that one.
+  const accountKey = useRef<string | null>(null);
+  // Set by any ruleset change after load: sign-in then leaves the screen be.
+  const touched = useRef(false);
+  // An edit not yet downloaded. Nothing keeps it past the page, so a click
+  // that would replace or remove it asks first (offering the file), and so
+  // does leaving the page (edkjo 2026-10-06).
+  const unsaved = useRef(false);
+  const [pendingReset, setPendingReset] = useState<(() => void) | null>(null);
+  const guardReset = useCallback((action: () => void) => {
+    if (unsaved.current) setPendingReset(() => action);
+    else action();
+  }, []);
   useEffect(() => {
-    if (saved) applyRuleset(saved.ruleset);
-  }, [saved, applyRuleset]);
+    const leave = (event: BeforeUnloadEvent) => {
+      if (unsaved.current) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", leave);
+    return () => window.removeEventListener("beforeunload", leave);
+  }, []);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  useEffect(() => {
+    // A check that could not reach the platform changes nothing.
+    if (account.kind === "unavailable") return;
+    if (!konto || !hostedOrg) {
+      syncedFor.current = null;
+      accountVersions.current = new Map();
+      accountKey.current = null;
+      setAccountError(null);
+      return;
+    }
+    const who = `${account.kind === "signed-in" ? account.user.id : ""}:${hostedOrg}`;
+    if (syncedFor.current === who) return;
+    syncedFor.current = who;
+    void syncOnSignIn(konto, hostedOrg, null).then((sync) => {
+      if (syncedFor.current !== who) return;
+      if (sync.kind === "local-only") {
+        setAccountError(sync.reason || null);
+        return;
+      }
+      accountVersions.current = sync.versions;
+      if (sync.kind !== "remote" || touched.current) return;
+      accountKey.current = sync.key;
+      setRulesetError(null);
+      setRulesetName(sync.saved.fileName);
+      setRuleset(sync.saved.ruleset);
+      applyRuleset(sync.saved.ruleset);
+    });
+  }, [konto, hostedOrg, account, applyRuleset]);
 
   /** True once the file loaded. */
   const loadRuleset = useCallback(
     async (file: File): Promise<boolean> => {
+      touched.current = true;
       try {
         const loaded = await readRulesetFile(file);
+        unsaved.current = false;
         setRulesetError(null);
         setRulesetName(loaded.fileName);
         setRuleset(loaded.ruleset);
@@ -199,8 +284,8 @@ export default function App() {
   // The main page's ruleset slot and drop: an `.ids` goes to the IDS view (the
   // same loader as the IDS tile), a `.json`/`.xlsx` to the ruleset.
   const takeRulesetFile = useCallback(
-    (file: File) => void (isIdsFile(file) ? loadIds(file) : loadRuleset(file)),
-    [loadIds, loadRuleset],
+    (file: File) => (isIdsFile(file) ? void loadIds(file) : guardReset(() => void loadRuleset(file))),
+    [loadIds, loadRuleset, guardReset],
   );
 
   const takeFiles = useCallback(
@@ -219,20 +304,44 @@ export default function App() {
   );
 
   const clearRuleset = useCallback(() => {
+    touched.current = true;
+    unsaved.current = false;
     setRulesetName(null);
     setRuleset(null);
     setRulesetError(null);
     applyRuleset(null);
-    // A removed ruleset does not come back on the next load.
-    forgetSavedRuleset();
+    // A removed ruleset does not come back on the next load: signed in, the
+    // account's copy goes too.
+    const key = accountKey.current;
+    if (konto && hostedOrg && key) {
+      accountKey.current = null;
+      void removeFromAccount(konto, hostedOrg, key).then((reason) => {
+        if (reason === null) accountVersions.current.delete(key);
+        setAccountError(reason);
+      });
+    }
     for (const [id, v] of Object.entries(cross.views)) if (v.scope?.kind === "rule") cross.dispatch(id, { type: "clear" });
-  }, [applyRuleset, cross]);
+  }, [applyRuleset, cross, konto, hostedOrg]);
 
   // The setup page edits the ruleset in place and the board re-evaluates on
   // every change. The evaluator answers a half-filled mapping with its own
   // states (not_evaluable, a finding per subject); the lint issues show on the
   // page, and a ruleset with lint errors cannot be downloaded.
   const editRuleset = useCallback(
+    (next: Ruleset) => {
+      touched.current = true;
+      unsaved.current = true;
+      setRuleset(next);
+      setRulesetError(null);
+      setRulesetName((name) => name ?? `${next.name || "regelsett"}.ruleset.json`);
+      applyRuleset(next);
+    },
+    [applyRuleset],
+  );
+  // Oppsett's POFIN seed when no ruleset exists: the working copy appears
+  // as an edit would, without counting as one, so the account's ruleset
+  // still lands on sign-in.
+  const seedRuleset = useCallback(
     (next: Ruleset) => {
       setRuleset(next);
       setRulesetError(null);
@@ -246,51 +355,63 @@ export default function App() {
     () => setView({ page: setupOpen ? null : "setup" }),
     [setView, setupOpen],
   );
-  // The step Oppsett is on, held here: the page remounts when the first
-  // model lands (the empty and the board layouts are two trees). null =
-  // the page picks its first step. Each opening starts afresh.
-  const [setupStep, setSetupStep] = useState<SetupStep | null>(null);
+  // Oppsett's own state (the requirement on screen, the IDS conflicts
+  // waiting on a choice, the specs an IDS drop could not read), held here:
+  // the page remounts when the first model lands (the empty and the board
+  // layouts are two trees), and a conflict must outlive that. Dropped when
+  // Oppsett closes.
+  const [oppsett, setOppsett] = useState<OppsettState>(EMPTY_OPPSETT);
   const [setupWasOpen, setSetupWasOpen] = useState(setupOpen);
   if (setupWasOpen !== setupOpen) {
     setSetupWasOpen(setupOpen);
-    if (!setupOpen) setSetupStep(null);
+    if (!setupOpen) setOppsett(EMPTY_OPPSETT);
   }
   // The picker's sets are computed only once Oppsett has been opened.
   useEffect(() => {
     if (setupOpen) requestPsets();
   }, [setupOpen, requestPsets]);
-  // The IFC step done: the walk moves on to the first mapping.
-  const hadModels = useRef(models.length > 0);
-  useEffect(() => {
-    const has = models.length > 0;
-    if (has && !hadModels.current) setSetupStep((s) => (s === "ifc" ? FIRST_MAPPING_STEP : s));
-    hadModels.current = has;
-  }, [models.length]);
   const setupFileName = rulesetName && /\.json$/i.test(rulesetName)
     ? rulesetName
     : `${(rulesetName ?? ruleset?.name ?? "regelsett").replace(/\.(ids|xml|xlsx)$/i, "")}.ruleset.json`;
   const setupPage = setupOpen ? (
-    <SetupPage
+    <OppsettPage
       lang={view.lang}
       ruleset={ruleset ?? EMPTY_RULESET}
       rulesetLoaded={ruleset !== null}
-      fileName={setupFileName}
       models={models}
-      step={setupStep}
-      onStep={setSetupStep}
+      state={oppsett}
+      onState={setOppsett}
       onChange={editRuleset}
-      onOpen={loadRuleset}
+      onSeed={seedRuleset}
       onFiles={takeFiles}
+      dragging={dragging > 0}
       onSave={() => {
-        try {
-          writeSavedRuleset(ruleset ? { fileName: setupFileName, ruleset } : null);
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
+        const toSave = ruleset ? { fileName: setupFileName, ruleset } : null;
+        touched.current = true;
+        // Signed in with hosted state: the account's copy. A refusal is shown.
+        if (konto && hostedOrg && toSave) {
+          void saveToAccount(konto, hostedOrg, toSave, accountVersions.current).then((result) => {
+            if (result.kind === "saved") {
+              accountVersions.current.set(result.key, result.version);
+              accountKey.current = result.key;
+              setAccountError(null);
+            } else setAccountError(result.reason || null);
+          });
         }
-        setView({ page: null });
+        // Onto the IDS tab, where the Standardkrav rows show what the setup
+        // gives on the model (2026-10-05).
+        setView({ page: null, tab: "project", type: null });
         return null;
       }}
     />
+  ) : null;
+
+  // The platform's answer to a refused account write, as the ruleset's own
+  // errors are shown: saved in the browser only.
+  const accountErrorBand = accountError ? (
+    <pre className="m-0 shrink-0 bg-bad px-4 py-2 font-mono text-[12px] leading-snug whitespace-pre-wrap text-cream">
+      {accountError}
+    </pre>
   ) : null;
 
   const claims = useMemo(() => kpiClaims(ruleset), [ruleset]);
@@ -374,6 +495,27 @@ export default function App() {
     clearModels();
   }, [clearModels, cross]);
 
+  // The bar with no board under it: the name (not inside a host's frame),
+  // the account, Oppsett and the language. The landing's, and Oppsett's.
+  const plainBar = (
+    <header className="flex shrink-0 items-center gap-3 border-b border-line bg-panel px-1.5 py-1">
+      {EMBEDDED ? null : (
+        <button
+          type="button"
+          onClick={() => setView({ page: null })}
+          className="text-[15px] font-semibold tracking-tight text-ink"
+        >
+          {t("app.name", view.lang)}
+        </button>
+      )}
+      <div className="ml-auto flex items-center gap-3">
+        {accountControl}
+        <SetupToggle lang={view.lang} open={setupOpen} onToggle={toggleSetup} />
+        <LangToggle lang={view.lang} onLang={(lang) => setView({ lang })} />
+      </div>
+    </header>
+  );
+
   return (
     <div
       className="flex h-full flex-col overflow-hidden bg-ground text-ink"
@@ -396,24 +538,13 @@ export default function App() {
     >
       {models.length === 0 ? (
         <>
-          <header className="flex shrink-0 items-center gap-3 border-b border-line bg-panel px-1.5 py-1">
-            <button
-              type="button"
-              onClick={() => setView({ page: null })}
-              className="text-[15px] font-semibold tracking-tight text-ink"
-            >
-              {t("app.name", view.lang)}
-            </button>
-            <div className="ml-auto flex items-center gap-3">
-              <SetupToggle lang={view.lang} open={setupOpen} onToggle={toggleSetup} />
-              <LangToggle lang={view.lang} onLang={(lang) => setView({ lang })} />
-            </div>
-          </header>
+          {plainBar}
           {setupPage && rulesetError ? (
             <pre className="m-0 shrink-0 bg-bad px-4 py-2 font-mono text-[12px] leading-snug whitespace-pre-wrap text-cream">
               {rulesetError}
             </pre>
           ) : null}
+          {accountErrorBand}
           {setupPage ?? (
             <Landing
               lang={view.lang}
@@ -423,7 +554,7 @@ export default function App() {
               rulesetName={rulesetName}
               rulesetError={rulesetError}
               onRulesetFile={takeRulesetFile}
-              onClearRuleset={clearRuleset}
+              onClearRuleset={() => guardReset(clearRuleset)}
               onSetup={toggleSetup}
               onOpenCached={openCached}
             />
@@ -431,6 +562,10 @@ export default function App() {
         </>
       ) : (
         <>
+          {/* While Oppsett is open the bar carries only what belongs to it
+              (2026-10-05, seen rendered: Tøm alle, Tøm buffer, BCF, PDF and
+              the ruleset's Fjern sat over the walk). The board keeps them. */}
+          {setupOpen ? plainBar : (
           <AppBar
             lang={view.lang}
             onLang={(lang) => setView({ lang })}
@@ -441,10 +576,12 @@ export default function App() {
             onClearCache={clearCache}
             ruleset={ruleset}
             rulesetName={rulesetName}
-            onClearRuleset={clearRuleset}
+            onClearRuleset={() => guardReset(clearRuleset)}
             setupOpen={setupOpen}
             onSetup={toggleSetup}
+            account={accountControl}
           />
+          )}
 
           {setupPage ? null : (
             <ModelTabs lang={view.lang} models={models} active={activeId} onActivate={(id) => activate(id)} />
@@ -455,6 +592,7 @@ export default function App() {
               {rulesetError}
             </pre>
           ) : null}
+          {accountErrorBand}
 
           {setupPage ?? (
           <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
@@ -534,6 +672,51 @@ export default function App() {
 
         </>
       )}
+      {pendingReset ? (
+        <div data-reset-ask className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4">
+          <div role="alertdialog" aria-labelledby="reset-ask" className="alt-card flex max-w-md flex-col gap-4 p-5">
+            <p id="reset-ask" className="m-0 text-[15px] text-ink">{t("reset.ask", view.lang)}</p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  if (ruleset) {
+                    const url = URL.createObjectURL(new Blob([JSON.stringify(ruleset, null, 2) + "\n"], { type: "application/json" }));
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = setupFileName;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 0);
+                  }
+                  unsaved.current = false;
+                  const action = pendingReset;
+                  setPendingReset(null);
+                  action();
+                }}
+                className={BUTTON}
+              >
+                {t("action.yes", view.lang)}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unsaved.current = false;
+                  const action = pendingReset;
+                  setPendingReset(null);
+                  action();
+                }}
+                className={BUTTON}
+              >
+                {t("action.no", view.lang)}
+              </button>
+              <button type="button" onClick={() => setPendingReset(null)} className={BUTTON}>
+                {t("action.cancel", view.lang)}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

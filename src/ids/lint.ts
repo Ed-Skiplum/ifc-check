@@ -10,6 +10,7 @@
 import { CODE_LIST_IDS } from "../codelists/index.ts";
 import { IFC_CLASSES } from "./ifc-classes.ts";
 import { ownerKey, ruleRole } from "./models.ts";
+import { DIGIT_PARTS, TFM_PARTS, TFM_SEPARATORS } from "../engine/tfm.ts";
 import { REQUIREMENT_IDS } from "./types.ts";
 import type {
   Applicability,
@@ -31,7 +32,10 @@ import type {
   Selector,
   StandardRequirementId,
   StoreyTolerance,
+  TfmCheck,
+  TypeNameCheck,
 } from "./types.ts";
+import { nameMatcher } from "../engine/type-name.ts";
 
 const RELATIONS: PartOfRelation[] = [
   "IFCRELAGGREGATES",
@@ -510,6 +514,20 @@ function checkRule(ctx: Ctx, rule: Rule, index: number, ruleset: Ruleset): void 
     return;
   }
   if (rule.mapping !== undefined) checkMapping(ctx, path, rule);
+  if (check.type === "type-name") {
+    checkTypeName(ctx, path, check);
+    if (rule.select) {
+      checkFacets(ctx, `${path}.select`, rule.select, ruleset.ifcVersions, false);
+    }
+    return;
+  }
+  if (check.type === "tfm") {
+    checkTfm(ctx, path, check);
+    if (rule.select) {
+      checkFacets(ctx, `${path}.select`, rule.select, ruleset.ifcVersions, false);
+    }
+    return;
+  }
   if (check.type === "copy-object") {
     checkCopyObject(ctx, path, check);
     if (rule.select) {
@@ -565,7 +583,7 @@ function checkRule(ctx: Ctx, rule: Rule, index: number, ruleset: Ruleset): void 
 }
 
 /** Where a source sits decides which kinds it may be. */
-type SourceSlot = "code-lookup" | "copy-object" | "phase" | "mengdetype" | "product" | "material";
+type SourceSlot = "code-lookup" | "copy-object" | "tfm" | "phase" | "mengdetype" | "product" | "material";
 
 /** One source: a code-lookup's or copy-object's, or one entry of a
  *  project-layer cascade. `material` is a code-lookup source only: the
@@ -793,6 +811,20 @@ function checkCodeLookup(ctx: Ctx, path: string, check: CodeLookupCheck, role: C
       `extract has ${groups} capture groups; it needs exactly one, the code`,
     );
   }
+  if (check.minLevel !== undefined) {
+    const level = check.minLevel as unknown;
+    if (level !== 2 && level !== 3) {
+      add(ctx, "error", `${path}.check.minLevel`, "min-level-invalid", `minLevel ${JSON.stringify(level)} is neither 2 nor 3`);
+    } else if (check.list !== "ns3451") {
+      add(
+        ctx,
+        "warning",
+        `${path}.check.minLevel`,
+        "min-level-list",
+        `minLevel applies to list ns3451 only; it is ignored on ${hasList ? `list ${String(check.list)}` : "the project's own codes"}`,
+      );
+    }
+  }
 }
 
 export const MAPPING_ROLES: MappingRole[] = [
@@ -800,6 +832,8 @@ export const MAPPING_ROLES: MappingRole[] = [
   "component-classification",
   "progress-code",
   "copy-object",
+  "tfm",
+  "type-name",
 ];
 
 const CODE_LOOKUP_ROLES: CodeLookupRole[] = ["system-classification", "component-classification", "progress-code"];
@@ -815,7 +849,7 @@ function checkMapping(ctx: Ctx, path: string, rule: ExtendedRule): void {
       `${path}.mapping`,
       "mapping-unknown",
       `unknown mapping "${role}"; mappings are ${CODE_LOOKUP_ROLES.join(", ")}` +
-        (role === "copy-object" ? " (copy-object is the check type itself)" : ""),
+        (role === "copy-object" || role === "tfm" ? ` (${role} is the check type itself)` : ""),
     );
     return;
   }
@@ -856,6 +890,117 @@ function checkCopyObject(ctx: Ctx, path: string, check: CopyObjectCheck): void {
         add(ctx, "error", `${path}.check.copy[${i}]`, "copy-own-overlap", `"${value}" is both a copy value and an own value`);
       }
     });
+  }
+}
+
+/** The type-name role: the scheme part by part, then the whole compiled. */
+function checkTypeName(ctx: Ctx, path: string, check: TypeNameCheck): void {
+  const sequence = check.sequence as unknown;
+  if (!Array.isArray(sequence) || sequence.length === 0) {
+    add(ctx, "error", `${path}.check.sequence`, "type-name-sequence-empty", "sequence lists no part");
+    return;
+  }
+  let ok = true;
+  sequence.forEach((part: unknown, i) => {
+    const at = `${path}.check.sequence[${i}]`;
+    const keys = part !== null && typeof part === "object" ? Object.keys(part) : [];
+    const kind = keys.length === 1 ? keys[0] : null;
+    const p = part as Record<string, unknown>;
+    if (kind === "list") {
+      if (p.list !== "ns3457-8" && p.list !== "ns3451") {
+        ok = false;
+        add(ctx, "error", `${at}.list`, "type-name-list-unknown", `"${String(p.list)}" is not a list a part takes; lists are ns3457-8, ns3451`);
+      }
+    } else if (kind === "values") {
+      const values = p.values;
+      if (!Array.isArray(values) || values.length === 0 || values.some((v) => typeof v !== "string" || v === "")) {
+        ok = false;
+        add(ctx, "error", `${at}.values`, "type-name-values-empty", "values lists no value, or an empty one");
+      }
+    } else if (kind === "regex") {
+      try {
+        if (typeof p.regex !== "string" || p.regex === "") throw new Error("empty");
+        new RegExp(p.regex);
+      } catch {
+        ok = false;
+        add(ctx, "error", `${at}.regex`, "type-name-regex-invalid", `regex "${String(p.regex)}" is not a valid regular expression`);
+      }
+    } else if (kind === "text") {
+      if (typeof p.text !== "string" || p.text === "") {
+        ok = false;
+        add(ctx, "error", `${at}.text`, "type-name-text-empty", "text is empty; leave the part out");
+      }
+    } else {
+      ok = false;
+      add(ctx, "error", at, "type-name-part-shape", "a part is exactly one of list, values, regex and text");
+    }
+  });
+  if (ok) {
+    try {
+      nameMatcher(check.sequence);
+    } catch (error) {
+      add(ctx, "error", `${path}.check.sequence`, "type-name-regex-invalid", `the scheme does not compile: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/** The tfm role: its source, then the sequence token by token, then the
+ *  one binding the walk picks inside the builder (Lokasjon). */
+function checkTfm(ctx: Ctx, path: string, check: TfmCheck): void {
+  checkCodeSource(ctx, `${path}.check.source`, check.source, "tfm");
+  const sequence = check.sequence as unknown;
+  if (!Array.isArray(sequence) || sequence.length === 0) {
+    add(ctx, "error", `${path}.check.sequence`, "tfm-sequence-empty", "sequence lists no token");
+  } else {
+    let parts = 0;
+    sequence.forEach((raw, i) => {
+      const at = `${path}.check.sequence[${i}]`;
+      const token = (raw ?? {}) as Record<string, unknown>;
+      const kind = ["part", "sep", "text"].filter((k) => k in token);
+      if (kind.length !== 1) {
+        add(ctx, "error", at, "tfm-token-shape", "a token is exactly one of part, sep and text");
+        return;
+      }
+      if (kind[0] === "part") {
+        parts += 1;
+        if (!(TFM_PARTS as readonly unknown[]).includes(token.part)) {
+          add(ctx, "error", `${at}.part`, "tfm-part-unknown", `"${String(token.part)}" is not a part; parts are ${TFM_PARTS.join(", ")}`);
+        } else if (token.digits !== undefined) {
+          const n = token.digits;
+          if (!(DIGIT_PARTS as readonly unknown[]).includes(token.part)) {
+            add(ctx, "error", `${at}.digits`, "tfm-digits-part", `${String(token.part)} takes no digit count; ${DIGIT_PARTS.join(", ")} do`);
+          } else if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 12) {
+            add(ctx, "error", `${at}.digits`, "tfm-digits", "digits is a whole number from 1 to 12");
+          }
+        }
+      } else if (kind[0] === "sep") {
+        if (!(TFM_SEPARATORS as readonly unknown[]).includes(token.sep)) {
+          add(ctx, "error", `${at}.sep`, "tfm-separator-unknown", `"${String(token.sep)}" is not a separator; separators are ${TFM_SEPARATORS.map((x) => `"${x}"`).join(" ")}`);
+        }
+      } else if (typeof token.text !== "string" || token.text === "") {
+        add(ctx, "error", `${at}.text`, "tfm-text-empty", "text is empty; leave the token out");
+      }
+    });
+    if (parts === 0) add(ctx, "error", `${path}.check.sequence`, "tfm-no-part", "sequence has no part");
+  }
+  const bindings = check.bindings as unknown;
+  if (bindings !== undefined) {
+    if (bindings === null || typeof bindings !== "object" || Array.isArray(bindings)) {
+      add(ctx, "error", `${path}.check.bindings`, "tfm-bindings-shape", "bindings is an object keyed by part");
+      return;
+    }
+    for (const key of Object.keys(bindings)) {
+      if (key !== "Lokasjon") {
+        add(ctx, "error", `${path}.check.bindings.${key}`, "tfm-binding-unknown", `${key} takes no binding here; only Lokasjon does`);
+      }
+    }
+    const lokasjon = check.bindings?.Lokasjon;
+    if (lokasjon !== undefined) {
+      checkCodeSource(ctx, `${path}.check.bindings.Lokasjon`, lokasjon, "tfm");
+      if (Array.isArray(sequence) && !sequence.some((t) => (t as { part?: unknown })?.part === "Lokasjon")) {
+        add(ctx, "warning", `${path}.check.bindings.Lokasjon`, "tfm-binding-unused", "the sequence has no Lokasjon to bind");
+      }
+    }
   }
 }
 
@@ -996,6 +1141,23 @@ function checkModels(ctx: Ctx, ruleset: Ruleset): void {
         );
       }
     });
+  });
+
+  // The setup's ignore list names the same ids. An id that names nothing
+  // (a rule since deleted) is a warning: it ignores nothing.
+  const ignored = new Set<string>();
+  (ruleset.ignore ?? []).forEach((id, j) => {
+    if (ignored.has(id)) add(ctx, "error", `ignore[${j}]`, "ignore-duplicate", `"${id}" appears twice`);
+    else if (!exemptable.has(id)) {
+      add(
+        ctx,
+        "warning",
+        `ignore[${j}]`,
+        "ignore-unknown",
+        `"${id}" is not a requirement id: a report row id, a mapping role or a non-mapping rule's id`,
+      );
+    }
+    ignored.add(id);
   });
 }
 

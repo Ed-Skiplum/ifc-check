@@ -282,6 +282,11 @@ export interface CodeLookupCheck {
   /** JavaScript regular expression with exactly one capture group; the group
    *  is the code. Not anchored implicitly. */
   extract: string;
+  /** NS 3451 only (`list: "ns3451"`): the least level of detail a code must
+   *  carry, as its number of digits. 2 takes 22 and 222 and fails 2; 3 takes
+   *  222 and 2341 and fails 22. Absent: any listed code of any level. A code
+   *  in the list but shorter fails with code `level`. 2 or 3 (lint). */
+  minLevel?: number;
 }
 
 /** Which objects are this file's own and which are copies of another
@@ -309,13 +314,78 @@ export interface CopyObjectCheck {
   own: string[];
 }
 
+/** A kodeledd of a TFM string (tverrfaglig merkesystem), named as tfm-check
+ *  names them (`backend/engine/constants.py` PART_TYPES). */
+export type TfmPart =
+  | "Lokasjon"
+  | "Rom"
+  | "Systemkode"
+  | "Etasje"
+  | "Subnr"
+  | "Løpenummer"
+  | "Komponent"
+  | "Komp.nr"
+  | "T-suffiks";
+
+/** A separator between kodeledd, as the character itself (tfm-check's
+ *  SEP_TO_CHAR values; `mellomrom` is " "). */
+export type TfmSeparator = "+" | "." | "-" | "_" | "/" | " " | "=" | "++";
+
+/** One token of a TFM sequence: a part, a separator, or literal text. A
+ *  part's `digits` locks it to exactly that many digits; only the digit
+ *  parts take it (Etasje, Subnr, Løpenummer, Komp.nr, Rom). */
+export type TfmToken = { part: TfmPart; digits?: number } | { sep: TfmSeparator } | { text: string };
+
+/** The property carrying each element's TFM string, checked twice per
+ *  element (src/engine/tfm.ts, src/ids/evaluate.ts):
+ *
+ *    shape      the whole string matches `sequence`
+ *    agreement  a parsed part equals the element's own value where the part
+ *               is bound: Systemkode to the system-classification rule,
+ *               Komponent to the component-classification rule, Etasje to
+ *               `storeys` (the element's storey as a level), Lokasjon to
+ *               `bindings.Lokasjon`. Compared literally, never translated
+ *               between code lists. Any other part, and a bound part whose
+ *               rule or setup is absent, is checked for shape only.
+ *
+ *  The check type is the `tfm` role: at most one per ruleset. */
+export interface TfmCheck {
+  type: "tfm";
+  /** Not a material source. */
+  source: CodeSource;
+  sequence: TfmToken[];
+  bindings?: { Lokasjon?: CodeSource };
+}
+
+/** One part of a type name scheme (2026-10-05, edkjo: "it should be possible
+ *  to set a naming scheme by regex or by accepted value lists" · "NS3457-8
+ *  and NS3451 as options to select. Can also be a hybrid: List item one
+ *  part, regex another part"): a bundled code list's codes, the project's
+ *  own accepted values, a regular expression, or literal text. */
+export type NamePart =
+  | { list: "ns3457-8" | "ns3451" }
+  | { values: string[] }
+  | { regex: string }
+  | { text: string };
+
+/** The type objects' Name against a scheme, read through the elements that
+ *  use each type (`typeSubjects`): one subject per type Name, a finding
+ *  carrying the elements behind it (src/engine/type-name.ts). The check
+ *  type is the `type-name` role: at most one per ruleset. */
+export interface TypeNameCheck {
+  type: "type-name";
+  sequence: NamePart[];
+}
+
 export type ExtendedCheck =
   | ElementTypedCheck
   | UniqueAttributeCheck
   | TypeUsageCountCheck
   | ModelMetadataCheck
   | CodeLookupCheck
-  | CopyObjectCheck;
+  | CopyObjectCheck
+  | TfmCheck
+  | TypeNameCheck;
 
 export type ExtendedCheckType = ExtendedCheck["type"];
 
@@ -327,8 +397,10 @@ export type ExtendedCheckType = ExtendedCheck["type"];
  *  - `progress-code`: a code-lookup rule carrying `mapping`, against the
  *    project's `codes`.
  *  - `copy-object`: the rule whose check is a `CopyObjectCheck`. It carries
- *    no `mapping` field: the check type is the role. */
-export type MappingRole = CodeLookupRole | "copy-object";
+ *    no `mapping` field: the check type is the role.
+ *  - `tfm`: the rule whose check is a `TfmCheck`, the same way.
+ *  - `type-name`: the rule whose check is a `TypeNameCheck`, the same way. */
+export type MappingRole = CodeLookupRole | "copy-object" | "tfm" | "type-name";
 
 /** The roles a code-lookup rule takes through its `mapping` field. */
 export type CodeLookupRole = "system-classification" | "component-classification" | "progress-code";
@@ -453,6 +525,10 @@ export interface Ruleset {
   /** This project's layer on the standard requirements, keyed by the
    *  requirement's report id. Absent = the standard layer alone. */
   projectLayer?: ProjectLayer;
+  /** Requirements that do not apply to this project: report row ids, as
+   *  `ModelFact.exempt` names them, on every model. Each row comes back
+   *  not_applicable; the requirement's own config is kept. */
+  ignore?: string[];
   rules: Rule[];
 }
 

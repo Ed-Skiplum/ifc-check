@@ -9,6 +9,7 @@
  */
 
 import { CODE_LIST_IDS } from "../codelists/index.ts";
+import { DIGIT_PARTS, TFM_PARTS, TFM_SEPARATORS } from "../engine/tfm.ts";
 
 export const RULESET_SCHEMA_ID =
   "https://skiplum.no/ifc-check/ruleset.schema.json";
@@ -357,6 +358,15 @@ export const RULESET_JSON_SCHEMA = {
           },
         },
       },
+    },
+    ignore: {
+      type: "array",
+      minItems: 1,
+      uniqueItems: true,
+      items: { type: "string", minLength: 1 },
+      description:
+        "Requirements that do not apply to this project, by report row id (as models[].exempt " +
+        "names them): not_applicable on every model. The requirement's own config is kept.",
     },
     rules: { type: "array", items: { $ref: "#/$defs/rule" } },
   },
@@ -714,6 +724,13 @@ export const RULESET_JSON_SCHEMA = {
                 "JavaScript regular expression with exactly one capture group, the " +
                 "code. Not anchored implicitly.",
             },
+            minLevel: {
+              enum: [2, 3],
+              description:
+                "List ns3451 only: the least level a code must carry, as its number of digits " +
+                "(2 takes 22 and 222, 3 takes 222 and 2341). A listed code below it fails. " +
+                "Absent: any listed code. Lint warns when set with another list.",
+            },
           },
         },
         {
@@ -732,6 +749,95 @@ export const RULESET_JSON_SCHEMA = {
             own: { type: "array", items: { type: "string", minLength: 1 } },
           },
         },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["type", "source", "sequence"],
+          description:
+            "The tfm role: each element's TFM string (tverrfaglig merkesystem) must match " +
+            "the sequence, and a bound part must equal the element's own value: " +
+            "Systemkode the system-classification rule's, Komponent the " +
+            "component-classification rule's, Etasje its storey as a level of storeys, " +
+            "Lokasjon bindings.Lokasjon. Compared literally. Any other part, and a bound " +
+            "part whose rule, setup or binding is absent, is checked for shape only.",
+          properties: {
+            type: { const: "tfm" },
+            source: { $ref: "#/$defs/codeSource", description: "The property carrying the TFM string. Not a material source." },
+            sequence: {
+              type: "array",
+              minItems: 1,
+              description: "Statsbygg PA 0802: + Lokasjon = Systemkode . Løpenummer - Komponent Komp.nr",
+              items: { $ref: "#/$defs/tfmToken" },
+            },
+            bindings: {
+              type: "object",
+              additionalProperties: false,
+              properties: { Lokasjon: { $ref: "#/$defs/codeSource" } },
+            },
+          },
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["type", "sequence"],
+          description:
+            "The type-name role: each type object's Name, read through the elements that " +
+            "use it, must match the scheme, part after part, whole.",
+          properties: {
+            type: { const: "type-name" },
+            sequence: {
+              type: "array",
+              minItems: 1,
+              description: "POFIN 2.1 Objekttypenavn (NS 8360-1): NS 3457-8 + . + a type number, DUZ.001",
+              items: { $ref: "#/$defs/namePart" },
+            },
+          },
+        },
+      ],
+    },
+
+    tfmToken: {
+      oneOf: [
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["part"],
+          properties: {
+            part: { enum: [...TFM_PARTS] },
+            digits: {
+              type: "integer",
+              minimum: 1,
+              maximum: 12,
+              description: `Exactly this many digits. Only on ${DIGIT_PARTS.join(", ")}.`,
+            },
+          },
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["sep"],
+          properties: { sep: { enum: [...TFM_SEPARATORS] } },
+        },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["text"],
+          properties: { text: { type: "string", minLength: 1 } },
+        },
+      ],
+    },
+
+    namePart: {
+      oneOf: [
+        { type: "object", additionalProperties: false, required: ["list"], properties: { list: { enum: ["ns3457-8", "ns3451"] } } },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["values"],
+          properties: { values: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } },
+        },
+        { type: "object", additionalProperties: false, required: ["regex"], properties: { regex: { type: "string", minLength: 1 } } },
+        { type: "object", additionalProperties: false, required: ["text"], properties: { text: { type: "string", minLength: 1 } } },
       ],
     },
 

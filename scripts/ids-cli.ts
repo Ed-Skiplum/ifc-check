@@ -44,12 +44,31 @@ import { basename, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import { validateXML } from "xmllint-wasm";
 
-import { CODE_LISTS } from "../src/codelists/index.ts";
-import { compileExtract, evaluateRuleset } from "../src/ids/evaluate.ts";
+import { CODE_LISTS, CODE_LIST_IDS } from "../src/codelists/index.ts";
+import { codeLookupSubjects, compileExtract, evaluateRuleset } from "../src/ids/evaluate.ts";
+import {
+  STATSBYGG_EXAMPLE,
+  STATSBYGG_SEQUENCE,
+  agrees,
+  exampleText,
+  fitsPart,
+  formatSequence,
+  moveToken,
+  tfmMatcher,
+  tfmRegexSource,
+} from "../src/engine/tfm.ts";
 import { extractFromExample } from "../src/ids/extract-example.ts";
 import { previewExtract } from "../src/ui/extract-preview.ts";
-import { mergeChoices } from "../src/ui/pset-choices.ts";
-import { defaultCodeList } from "../src/ids/models.ts";
+import { mergeChoices, type PsetChoice } from "../src/ui/pset-choices.ts";
+import { LEVEL_EXAMPLES, LIST_EXAMPLES, listExamples, prePick, rankCandidates, rankPartBindings, rankTfmCandidates, segmentState, standardOption } from "../src/ui/setup/candidates.ts";
+import { judgeValues } from "../src/ui/oppsett/judge.ts";
+import { POFIN_SOURCES, ROLE_STANDARD } from "../src/engine/pofin-standard.ts";
+import { NOT_A_MATERIAL, NOT_A_MATERIAL_EXAMPLES } from "../src/engine/standard-sources.ts";
+import { NAME_SEPARATORS, POFIN_TYPE_NAME, digitsPart, lettersPart, nameMatcher, partExample, partShape, partSource } from "../src/engine/type-name.ts";
+import type { CodeLookupCheck, CopyObjectCheck, ExtendedRule, MappingRole, NamePart, TfmCheck, TfmPart, TfmToken } from "../src/ids/types.ts";
+import { defaultCodeList, roleRule, ruleRole } from "../src/ids/models.ts";
+import { pofinRuleset, withPofin } from "../src/engine/pofin-ruleset.ts";
+import { oppsettSelftest } from "./oppsett-selftest.ts";
 import { importIds, parseIdsXml, type ImportedIds } from "../src/ids/import.ts";
 import { emitIdsXml } from "../src/ids/emit.ts";
 import { evaluateIds, type IdsModelResult } from "../src/ids/ids-report.ts";
@@ -84,7 +103,8 @@ import { REQUIREMENT_IDS, type IdsRule, type Rule, type Ruleset } from "../src/i
 import type { ModelGraph, ModelSummary } from "../src/ids/model.ts";
 import { detailEn, line as detailLine, runFundamentals } from "../src/engine/fundamentals.ts";
 import { detailText } from "../src/ui/display.ts";
-import { labelOfFocus } from "../src/ui/requirements.ts";
+import { labelOfFocus, requirements, shownFinding, shownSources } from "../src/ui/requirements.ts";
+import { aggregateTypes } from "../src/ui/types/aggregate.ts";
 import {
   checkMeshPlacement,
   collectBoxes,
@@ -147,6 +167,16 @@ import { beregn, SENTINEL } from "../src/mottakskontroll/beregn.ts";
 import { htmlModell, htmlProsjekt } from "../src/mottakskontroll/html.ts";
 import { BLOKKER, ETIKETTER, KPI_TITLER, SEKSJONER, VERDIKT_ORD } from "../src/mottakskontroll/standard.ts";
 import { CACHE_SESSION_GRACE_MS, offered, purgeable } from "../src/storage/session.ts";
+import { kontoBase, me, signInUrl, signOut, type Konto } from "../src/account/konto.ts";
+import {
+  KIND as HOSTED_KIND,
+  TOOL as HOSTED_TOOL,
+  removeFromAccount,
+  rulesetKey,
+  saveToAccount,
+  syncOnSignIn,
+} from "../src/account/hosted-ruleset.ts";
+import { savedRow, type SavedRuleset } from "../src/storage/saved-ruleset.ts";
 
 process.stdout.setDefaultEncoding?.("utf8");
 
@@ -910,6 +940,89 @@ async function cmdSelftest(): Promise<number> {
     String(nsResult.detail.endsWith("1 not in the list, 1 reserved")),
   );
 
+  // NS 3451's level (2026-10-06, edkjo: Reduzer and most tools need 3+): a
+  // listed code shorter than `minLevel` fails with `level`; unset, as before.
+  {
+    const levelGraph: ModelGraph = {
+      ...graph,
+      products: [wall("l1", "23"), wall("l2", "222"), wall("l3", "2"), wall("l4", "2341")],
+    };
+    const levelRule = (minLevel?: number, list = "ns3451") =>
+      mappingRule("system-classification", { list, extract: "^(\\d+)$", ...(minLevel === undefined ? {} : { minLevel }) });
+    const levelRun = (minLevel?: number) => {
+      const r = evaluateRuleset(withRules([levelRule(minLevel)]), levelGraph, { ...summary, products: 4 }, "ns3451-level").results[0];
+      return `${r.state} ${r.applicable}/${r.failed} [${r.findings.map((f) => `${f.guid}:${f.code}:${f.value}`).join(", ")}]`;
+    };
+    record("ns3451 level 3+: 23 and 2 fail as level, 222 and 2341 pass", "fail 4/2 [l1:level:23, l3:level:2]", levelRun(3));
+    record("ns3451 level 2: 2 fails as level, 23 passes", "fail 4/1 [l3:level:2]", levelRun(2));
+    record("ns3451 level unset: every listed code passes, as before", "pass 4/0 []", levelRun());
+    const level3 = evaluateRuleset(withRules([levelRule(3)]), levelGraph, { ...summary, products: 4 }, "ns3451-level").results[0];
+    record(
+      "ns3451 level 3+: the finding names the level, the detail and coverage count it",
+      'code "23" from ObjectType "23" is level 2; NS 3451 level 3 or deeper is required | true | 2 2',
+      `${level3.findings[0]?.reason} | ${String(level3.detail.endsWith("2 below level 3"))} | ${level3.coverage?.met} ${level3.coverage?.deviating}`,
+    );
+    const lintAll = (ruleset: Ruleset) =>
+      lintRuleset(ruleset).filter((i) => /min-level/.test(i.code)).map((i) => `${i.severity}:${i.code}`).join(",") || "none";
+    record(
+      "ns3451 level lint: 3 on ns3451 clean, on ns3457-8 a warning, 4 an error",
+      "none | warning:min-level-list | error:min-level-invalid",
+      [
+        withRules([levelRule(3)]),
+        withRules([mappingRule("component-classification", { list: "ns3457-8", minLevel: 3 })]),
+        withRules([levelRule(4)]),
+      ].map(lintAll).join(" | "),
+    );
+    record(
+      "ns3451 level schema: 2 and 3 valid, 4 rejected",
+      "valid valid rejected",
+      [2, 3, 4].map((n) => (shapeErrors(withRules([levelRule(n)])).length === 0 ? "valid" : "rejected")).join(" "),
+    );
+    const levelSet = withRules([levelRule(3)]);
+    const levelJson = JSON.parse(JSON.stringify(levelSet)) as Ruleset;
+    record(
+      "ns3451 level JSON round trip: equal, minLevel kept",
+      "equal 3",
+      `${rulesetDiff(levelJson, levelSet) === null ? "equal" : "differs"} ${(levelJson.rules[0] as ExtendedRule).check.type === "code-lookup" ? ((levelJson.rules[0] as ExtendedRule).check as CodeLookupCheck).minLevel : "-"}`,
+    );
+    let levelBook: string;
+    try {
+      const bytes = writeRulesetXlsx(levelSet);
+      const back = readRulesetXlsx(bytes).ruleset;
+      // Andre regler carries a rule as JSON; on Klassifikasjon minLevel is a cell.
+      const sheets = Object.entries(unzipSync(bytes)).filter(([name]) => name.startsWith("xl/worksheets/")).map(([, data]) => strFromU8(data)).join("");
+      levelBook = `${rulesetDiff(back, canonicalRuleset(levelSet)) ?? "equal"} ${sheets.includes("&quot;minLevel&quot;") ? "as JSON" : "on its sheet"}`;
+    } catch (error) {
+      levelBook = error instanceof Error ? error.message : String(error);
+    }
+    record("ns3451 level workbook round trip: equal, on Klassifikasjon (not Andre regler)", "equal on its sheet", levelBook);
+    record(
+      "ns3451 level examples: in the list, not reserved, of the level's length",
+      "2:22,24,23 ok | 3:222,241,242 ok",
+      ([2, 3] as const)
+        .map((n) => {
+          const ok = LEVEL_EXAMPLES[n].every(
+            (c) => c in CODE_LISTS.ns3451.codes && !(CODE_LISTS.ns3451.reserved ?? []).includes(c) && c.length === n,
+          );
+          return `${n}:${LEVEL_EXAMPLES[n].join(",")} ${ok ? "ok" : "BAD"}`;
+        })
+        .join(" | "),
+    );
+    record(
+      "ns3451 level examples follow the level; unset keeps the list's",
+      "23,31,26 | 22,24,23 | 222,241,242",
+      [undefined, 2, 3].map((minLevel) => listExamples({ list: "ns3451", minLevel }).join(",")).join(" | "),
+    );
+    const judgeRule = levelRule(3) as unknown as Rule;
+    record(
+      "ns3451 level: the Kilde value table judges against the level",
+      "23:false 222:true 2:false",
+      judgeValues(judgeRule, [{ v: "23", n: 2 }, { v: "222", n: 3 }, { v: "2", n: 1 }], [])
+        .map((j) => `${j.v}:${String(j.ok)}`)
+        .join(" "),
+    );
+  }
+
   // The synthetic graph above carries NO property table, which is the "caller
   // supplied none" case and must stay not_evaluable rather than quietly
   // reporting no reference objects. The reachable case is asserted below.
@@ -1226,6 +1339,82 @@ async function cmdSelftest(): Promise<number> {
     "not_evaluable",
     bare.find((r) => r.id === "phase")?.state ?? "absent",
   );
+
+  // The IDS tab's report line, its badge and the derivation it opens are one
+  // reading. Live on OBF_400520_03_6_ARK (2026-10-05) Kopiobjekt read Bestått 0,
+  // Avvik 80 in red under a Bestått badge, the band Bestått 80, Avvik 0: the
+  // line took the contract's mangler (a blank, which is the file's own object)
+  // as Avvik. The UI modules import extensionless, as Vite resolves them.
+  {
+    await import("./ts-resolve.mjs");
+    const { stdCounts } = await import("../src/ui/alt/req-view.ts");
+    const { buildTrace } = await import("../src/ui/trace.ts");
+    const rows3: [string | null, string | null][] = [["300", "false"], ["999", "true"], ["300", null]];
+    const ruleset = withRules([
+      mappingRule("progress-code", { source: { attribute: "Name" }, codes: codesOf("300") }),
+      copyRule({ copy: ["true"], own: ["false"] }),
+    ]);
+    const evaluation = evaluateRuleset(ruleset, referenceGraph(rows3), summary, "board-line.ifc");
+    const rows = reportRows({
+      model: { file: "board-line.ifc", schema: "IFC4", sha256: "0".repeat(64) },
+      graph: { ...(referenceGraph(rows3) as unknown as IfcGraph), storeys: [], projects: [], storey_building: [] },
+      summary: summary as unknown as IfcSummary,
+      checks: [],
+      ruleset,
+      evaluation,
+    });
+    const entry = { id: "m", fileName: "board-line.ifc", evaluation, board: { rows } } as unknown as Parameters<typeof stdCounts>[1];
+    const line = (key: string) => {
+      const req = requirements(rows).find((r) => r.key === key)!;
+      const c = stdCounts(req, entry);
+      const band = req.focus ? buildTrace(entry, req.focus)?.stats.map((s) => s.value).slice(0, 3).join("/") : "none";
+      return `${req.state} ${c.applicable}/${c.passed}/${c.failed} band ${band}`;
+    };
+    record(
+      "IDS tab: Kopiobjekt's line counts are its badge's and its band's (a blank is the file's own object, not Avvik)",
+      "pass 3/3/0 band 3/3/0",
+      line("kopiobjekt"),
+    );
+    record(
+      "IDS tab: a code-lookup line reads the same counts as before (avvik + mangler = failed)",
+      "pass 2/2/0 band 2/2/0",
+      line("mmi"),
+    );
+
+    // The Etasjedefinisjon card's figure is what its verdict is about. Live on
+    // the same model it read 100 %, 1 of 1 on a red Avvik card whose band said
+    // 0 of 1 storeys match: the figure was presence, which a storey always has.
+    const { figures } = await import("../src/ui/alt/req-view.ts");
+    const storeyGraph = {
+      schema: "IFC4", project_name: null, products: [], sites: [], buildings: [], projects: [], spaces: [],
+      contained_in: [], aggregates: [], storey_building: [], voids: [], psets: [], classifications: [], quantities: [],
+      materials: [], type_objects: [],
+      storeys: [{ guid: "s1", name: "1. etg", elevation: 0, building_guid: null }],
+    } as unknown as IfcGraph;
+    const storeySummary = {
+      schema: "IFC4", length_unit: "METRE", unit_scale: 1, unit_resolved: true,
+      authoring_app: null, project_name: null, duplicate_step_ids: 0, products: 0,
+    } as unknown as IfcSummary;
+    const floors = {
+      ...SAMPLE_RULESET,
+      rules: [],
+      storeys: { plane: "OKFG", tolerance: { aboveMm: 0, belowMm: 0 }, nameWindowMm: null, nearMm: 0, levels: [{ name: "Plan 01", elevation: 122.5 }] },
+    } as unknown as Ruleset;
+    const storeyRows = reportRows({
+      model: { file: "floors.ifc", schema: "IFC4", sha256: "0".repeat(64) },
+      graph: storeyGraph,
+      summary: storeySummary,
+      checks: [checkStoreyConfig(storeyGraph, storeySummary, floors, "floors.ifc")],
+      ruleset: floors,
+    });
+    const storeyReq = requirements(storeyRows).find((r) => r.key === "etasjedefinisjon")!;
+    const storeyFigure = figures(storeyReq, "en");
+    record(
+      "Etasjedefinisjon: the card's figure is the storeys that match, the verdict's quantity, not presence",
+      "fail 0% | 0 of 1 IfcBuildingStorey",
+      `${storeyReq.state} ${storeyFigure?.figure} | ${storeyFigure?.of}`,
+    );
+  }
 
   // The Overview's classification codes (src/ui/class-codes.ts): presence
   // per system, sorted by code, the bundled list's name for NS 3451, an
@@ -1667,6 +1856,85 @@ async function cmdSelftest(): Promise<number> {
     "not_evaluable",
     mpRowFor(undefined, noMaterials).state,
   );
+
+  // Mengdetype left the walk and the report (2026-10-05). A saved
+  // `material-product.mengdetype` list still loads from JSON and from the
+  // workbook, and the switch gives the same verdicts and counts as above.
+  const mpSaved = { ...SAMPLE_RULESET, projectLayer: mpLayer } as Ruleset;
+  const mpVerdicts = (r: Ruleset) => {
+    const row = reportRows({
+      model: { file: "m.ifc", schema: "IFC4", sha256: "0".repeat(64) },
+      graph: mpGraph,
+      summary: summary as unknown as IfcSummary,
+      checks: [],
+      ruleset: r,
+    }).find((x) => x.id === "material-product")!;
+    return `${JSON.stringify(r.projectLayer?.["material-product"]?.mengdetype)} ${describe(row)} ` +
+      row.funn.map((f) => `${f.guid}:${f.grunn}`).join(",");
+  };
+  const mpWant =
+    '[{"property":{"propertySet":"NOSKI_Mengde","name":"Mengdetype"}}] warn 12=5+2+5 ' +
+    "f3:product-missing,w2:material-unusable,c1:material-unusable,x1:material-missing,x2:product-missing," +
+    "x3:mengdetype-undecided,u1:mengdetype-undecided";
+  record(
+    "material-product: a saved mengdetype list, as loaded, via JSON and via the workbook, switches as before",
+    [mpWant, mpWant, mpWant].join(" | "),
+    [
+      mpVerdicts(mpSaved),
+      mpVerdicts(JSON.parse(JSON.stringify(mpSaved)) as Ruleset),
+      mpVerdicts(readRulesetXlsx(writeRulesetXlsx(mpSaved)).ruleset),
+    ].join(" | "),
+  );
+  record(
+    "material-product: the screen shows no mengdetype source and no mengdetype in a finding; the counts stay",
+    "telleobjekt,telleobjekt,telleobjekt,mengdeobjekt,mengdeobjekt,mengdeobjekt | " +
+      "f3:product-missing:null,w2:material-unusable:Innervegg,c1:material-unusable:RAL 9010," +
+      "x1:material-missing:null,x2:product-missing:null,x3:empty:null,u1:empty:null",
+    `${shownSources(mpPrj).map((k) => k.gren).join(",")} | ` +
+      mpPrj.funn.map((f) => ({ guid: f.guid, ...shownFinding(f) })).map((f) => `${f.guid}:${f.grunn}:${f.verdi}`).join(","),
+  );
+
+  // Ledeenhet in the type ledger: per instance the IFC class row when it
+  // decides, else the NS 3457 code's row; a type of mixed units lists each and
+  // counts an instance neither decides as undeclared; none decided is empty.
+  const unitRow = (guid: string, entity: string, typeName: string): ProductRowLite => ({
+    guid, entity, name: guid, storeyGuid: null, typed: true, typeName,
+  });
+  const unitRef = (system: string, code: string) => ({ system, code, name: null });
+  const unitProfile: ModelProfile = {
+    rows: [
+      unitRow("d1", "IfcDoor", "Dør"), unitRow("d2", "IfcDoor", "Dør"),
+      unitRow("x1", "IfcBuildingElementProxy", "Proxy"), unitRow("x2", "IfcBuildingElementProxy", "Proxy"),
+      unitRow("x3", "IfcBuildingElementProxy", "Proxy"),
+      unitRow("y1", "IfcBuildingElementProxy", "Proxy 3451"),
+      unitRow("p1", "IfcBuildingElementPart", "Del"),
+      unitRow("u1", "IfcNotAClass", "Ukjent"),
+    ],
+    storeys: [],
+    spatial: { projects: 0, sites: 0, buildings: 0, storeys: 0 },
+    classifications: new Map([
+      ["d2", [unitRef("NS 3457-8", "BAA")]],
+      ["x1", [unitRef("NS 3457-8", "AB-01")]],
+      ["x2", [unitRef("NS 3451", "231"), unitRef("NS 3457-8", "BAA")]],
+      ["y1", [unitRef("NS 3451", "BAA")]],
+      ["u1", [unitRef("NS 3457-8", "ARA")]],
+    ]),
+  };
+  const unitsOf = (p: ModelProfile) =>
+    aggregateTypes(p)
+      .rows.filter((r) => r.typeName !== null)
+      .map((r) => `${r.typeName}:${r.unit.values.join("/")}:${r.unit.undeclared}`)
+      .join(" ");
+  record(
+    "type ledger Ledeenhet: the class first, then the NS 3457 code; mixed listed, none empty",
+    "Proxy:m/m3:1 Dør:stk:0 Del::1 Proxy 3451::1 Ukjent:stk:0",
+    unitsOf(unitProfile),
+  );
+  record(
+    "type ledger Ledeenhet: no classification table, the class alone",
+    "Proxy::3 Dør:stk:0 Del::1 Proxy 3451::1 Ukjent::1",
+    unitsOf({ ...unitProfile, classifications: undefined }),
+  );
   // element-material (#5): a layer-set column, a direct IfcMaterial row, a row
   // ifcfast could not name, and nothing. Only the first two carry a material.
   const emGraph = {
@@ -1866,6 +2134,56 @@ async function cmdSelftest(): Promise<number> {
       set ? `${set.count} ${show(cat.setTypes, set.key)}` : "no set",
     );
     record("type_guid carried per card", "T-V1", wall ? wall.typeGuids.join(",") : "");
+  }
+
+  // Materialer = ingredients, Layer sets = recipes (2026-10-07): every
+  // IfcMaterial that reaches an element through a resolved assignment is a
+  // Materialer card, through the same path the app builds its profile on
+  // (graph → profileOf → withTypeFacts → catalogue). "Mur" reaches w-2 only
+  // through a TYPE-level layer set and is absent from `ProductRow.materials`;
+  // "Lim" only through a list, "Eik" only directly; the `unknown` row (a
+  // constituent set ifcfast does not resolve) has no name and is no card.
+  {
+    const prod = (guid: string, entity: string, materials: string[]) => ({
+      guid, entity, name: null, predefined_type: null, object_type: null, tag: null, storey_guid: null,
+      parent_guid: null, type_name: null, type_source: "none", typed: false, type_guid: null, materials,
+      layer_set: null, is_external: null, fire_rating: null, load_bearing: null,
+    });
+    const mrow = (guid: string, role: string, i: number, name: string | null, mm: number | null, source: string) => ({
+      guid, role, layer_index: i, material_name: name, layer_thickness_mm: mm, category: null, fraction: null, source,
+    });
+    const graph = {
+      schema: "IFC2X3", project_name: null,
+      products: [prod("w-1", "IfcWall", ["Betong", "Gips"]), prod("w-2", "IfcWall", []), prod("f-1", "IfcFurnishingElement", []), prod("b-1", "IfcBeam", [])],
+      storeys: [], sites: [], buildings: [], projects: [], spaces: [], contained_in: [], aggregates: [], storey_building: [], voids: [],
+      materials: [
+        mrow("w-1", "layer", 0, "Betong", 200, "instance"),
+        mrow("w-1", "layer", 1, "Gips", 13, "instance"),
+        mrow("w-2", "layer", 0, "Mur", 108, "type"),
+        mrow("w-2", "layer", 1, "Gips", 13, "type"),
+        mrow("f-1", "direct", 0, "Eik", null, "instance"),
+        mrow("f-1", "list", 0, "Lim", null, "type"),
+        mrow("b-1", "unknown", 0, null, null, "instance"),
+      ],
+    } as unknown as IfcGraph;
+    const cat = typeCatalogue(withTypeFacts(profileOf(graph), graph));
+    record(
+      "materials: every resolved IfcMaterial is a card (layer, type-level layer, list, direct); no card for an unresolved set",
+      "Gips×2,Betong×1,Eik×1,Lim×1,Mur×1",
+      cat.materials.map((m) => `${m.name}×${m.guids.length}`).sort((a, b) => Number(b.split("×")[1]) - Number(a.split("×")[1]) || a.localeCompare(b)).join(","),
+    );
+    // A layer material's card counts the elements of the sets it is in.
+    const perSet = new Map<string, Set<string>>();
+    for (const set of cat.sets ?? []) for (const l of set.layers) for (const g of set.guids) {
+      if (!l.material) continue;
+      if (!perSet.has(l.material)) perSet.set(l.material, new Set());
+      perSet.get(l.material)!.add(g);
+    }
+    record(
+      "materials: a layer material's count agrees with the Layer sets it is in",
+      "Betong=1/1 Gips=2/2 Mur=1/1",
+      [...perSet].sort(([a], [b]) => a.localeCompare(b)).map(([n, s]) => `${n}=${cat.materials.find((m) => m.name === n)?.guids.length ?? 0}/${s.size}`).join(" "),
+    );
   }
 
   // The Typer type page (2026-09-28): `typePage` and `typeCodes` on a
@@ -2752,9 +3070,15 @@ async function cmdSelftest(): Promise<number> {
   configSelftest(record);
   mottakskontrollSelftest(record);
   setupWalkSelftest(record);
+  tfmSelftest(record);
+  typeNameSelftest(record);
+  pofinSelftest(record);
+  oppsettSelftest(record, shapeErrors);
   layerStepSelftest(record);
   stepTemplateSelftest(record);
   qtoSelftest(record);
+  await kontoSelftest(record);
+  await hostedRulesetSelftest(record);
   const write = mmiPresetSelftest(record, (codes) =>
     lintCodes(withRules([mappingRule("progress-code", { codes, extract: defaultExtract("progress-code") })])),
   );
@@ -2879,6 +3203,264 @@ function qtoSelftest(record: (name: string, expected: string, actual: string) =>
   record("qto: no quantities received, every measure pending", "true true true", (["volume", "area", "length"] as const).map((m) => String(qtoPending(none, m))).join(" "));
   const within = qtoTable(rows, qtoKeyOf("class", { storeys, materials: true })!, done, new Set(["w1", "s1"]));
   record("qto: within a filter, only its elements", "IfcWall 1 v2 | IfcSlab 1 v8 | total 2", `${within.rows.map((r) => `${r.label} ${r.count} v${r.volume.sum}`).join(" | ")} | total ${within.total.count}`);
+}
+
+/* ------------------------------------------------------- the account */
+
+/** A stand-in for `fetch`: answers from `respond`, records each call. Never
+ *  the real platform. */
+function fakeFetch(respond: (url: string, init: RequestInit) => Response | Promise<Response>) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init: init ?? {} });
+    return respond(url, init ?? {});
+  }) as typeof fetch;
+  return { fn, calls };
+}
+
+const jsonResponse = (status: number, body: unknown) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/** `src/account/konto.ts`: the base URL guard and /api/me's three states. */
+async function kontoSelftest(record: (name: string, expected: string, actual: string) => void): Promise<void> {
+  record(
+    "konto: base is production by default, the staging origin when set, refused when not https",
+    "https://konto.skiplum.com https://test.konto.skiplum.com null null",
+    [
+      kontoBase(undefined),
+      kontoBase("https://test.konto.skiplum.com/"),
+      kontoBase("http://konto.skiplum.com"),
+      kontoBase("https://u:p@konto.skiplum.com"),
+    ].map(String).join(" "),
+  );
+  const base = "https://konto.example";
+  const ask = async (respond: (url: string, init: RequestInit) => Response | Promise<Response>) => {
+    const f = fakeFetch(respond);
+    return { state: await me({ base, fetch: f.fn }), calls: f.calls };
+  };
+  const signedIn = await ask(() =>
+    jsonResponse(200, {
+      user: { id: "u1", email: "a@b.no", name: "<b>Ola</b>" },
+      orgs: [{ id: "o1", name: "x", role: "owner", plan: "hosted", hosted_state: true }],
+    }),
+  );
+  record(
+    "konto: me() signed in reads user and the owned org's hosted_state; the name is kept as text",
+    "signed-in u1 <b>Ola</b> o1 true",
+    signedIn.state.kind === "signed-in"
+      ? `signed-in ${signedIn.state.user.id} ${signedIn.state.user.name} ${signedIn.state.org?.id} ${signedIn.state.org?.hostedState}`
+      : signedIn.state.kind,
+  );
+  record(
+    "konto: me() asks GET /api/me on the configured origin with credentials",
+    "https://konto.example/api/me include GET",
+    `${signedIn.calls[0]?.url} ${signedIn.calls[0]?.init.credentials} ${signedIn.calls[0]?.init.method ?? "GET"}`,
+  );
+  record("konto: me() 401 is signed out", "signed-out", (await ask(() => jsonResponse(401, { error: "unauthenticated" }))).state.kind);
+  record(
+    "konto: me() network/CORS failure, 5xx, or a body off the contract is unavailable, not signed out",
+    "unavailable unavailable unavailable unavailable",
+    [
+      (await ask(() => { throw new TypeError("Failed to fetch"); })).state.kind,
+      (await ask(() => jsonResponse(503, { error: "down" }))).state.kind,
+      (await ask(() => jsonResponse(200, { user: { id: 7 } }))).state.kind,
+      (await ask(() => new Response("<html>", { status: 200 }))).state.kind,
+    ].join(" "),
+  );
+  record(
+    "konto: no hosted_state on the org reads false",
+    "false",
+    String(
+      ((await ask(() => jsonResponse(200, { user: { id: "u", email: "e", name: "" }, orgs: [{ id: "o", role: "owner" }] }))).state as { org?: { hostedState: boolean } }).org?.hostedState,
+    ),
+  );
+  record(
+    "konto: sign-in goes through /api/continue with the page as `to`",
+    "https://konto.example/api/continue?to=https%3A%2F%2Fifc-check.skiplum.com%2F%23model%3Da",
+    signInUrl(base, "https://ifc-check.skiplum.com/#model=a"),
+  );
+  const out = fakeFetch(() => jsonResponse(200, { success: true }));
+  const k: Konto = { base, fetch: out.fn };
+  const ended = await signOut(k);
+  const h = out.calls[0]?.init.headers as Record<string, string> | undefined;
+  record(
+    "konto: sign-out is POST /api/auth/sign-out, JSON, with credentials",
+    "true https://konto.example/api/auth/sign-out POST include application/json",
+    `${ended} ${out.calls[0]?.url} ${out.calls[0]?.init.method} ${out.calls[0]?.init.credentials} ${h?.["content-type"]}`,
+  );
+}
+
+/** An in-memory stand-in for the platform's state routes, with the PUT
+ *  semantics of its `app.ts` in the contract's order (402 hosted, 413,
+ *  baseVersion: 404 / 409 / quota, create: 409 exists / ifAbsent / quota). */
+function fakePlatform(opts: { hosted?: boolean; maxDocs?: number; forbid?: boolean } = {}) {
+  const docs = new Map<string, { project: null; tool: string; kind: string; key: string; data: unknown; version: number; updatedAt: string }>();
+  let clock = Date.parse("2026-10-01T00:00:00Z");
+  const tick = () => new Date((clock += 1000)).toISOString();
+  const f = fakeFetch(async (url, init) => {
+    const u = new URL(url);
+    const method = init.method ?? "GET";
+    const m = /^\/api\/orgs\/([^/]+)\/state(?:\/([^/]+)\/([^/]+)\/([^/]+))?$/.exec(u.pathname);
+    if (!m) return jsonResponse(404, { error: "not found" });
+    if (!m[2]) {
+      const tool = u.searchParams.get("tool");
+      const kind = u.searchParams.get("kind");
+      return jsonResponse(200, [...docs.values()].filter((d) => (!tool || d.tool === tool) && (!kind || d.kind === kind)));
+    }
+    const [tool, kind, key] = [m[2], m[3], decodeURIComponent(m[4])];
+    const id = `${tool}/${kind}/${key}`;
+    const row = docs.get(id);
+    if (method === "GET") return row ? jsonResponse(200, row) : jsonResponse(404, { error: "not found" });
+    if (method === "DELETE") return docs.delete(id) ? new Response(null, { status: 204 }) : jsonResponse(404, { error: "not found" });
+    const body = JSON.parse(String(init.body)) as { data: unknown; baseVersion?: number; ifAbsent?: boolean };
+    if (opts.forbid) return jsonResponse(403, { error: "forbidden" });
+    if (opts.hosted === false) return jsonResponse(402, { error: "plan has no hosted state" });
+    if (typeof body.baseVersion === "number") {
+      if (!row) return jsonResponse(404, { error: "not found" });
+      if (row.version !== body.baseVersion) return jsonResponse(409, { error: "version conflict", version: row.version });
+      const next = { ...row, data: body.data, version: row.version + 1, updatedAt: tick() };
+      docs.set(id, next);
+      return jsonResponse(200, next);
+    }
+    if (row) return body.ifAbsent === true ? jsonResponse(200, row) : jsonResponse(409, { error: "exists", version: row.version });
+    if (docs.size + 1 > (opts.maxDocs ?? 10)) return jsonResponse(402, { error: "quota", what: "state_docs", limit: opts.maxDocs, used: docs.size });
+    const created = { project: null, tool, kind, key, data: body.data, version: 1, updatedAt: tick() };
+    docs.set(id, created);
+    return jsonResponse(201, created);
+  });
+  /** Another device's write, straight into the store. */
+  const seed = (saved: SavedRuleset) => {
+    const key = rulesetKey(saved);
+    const id = `${HOSTED_TOOL}/${HOSTED_KIND}/${key}`;
+    const row = docs.get(id);
+    docs.set(id, { project: null, tool: HOSTED_TOOL, kind: HOSTED_KIND, key, data: savedRow(saved), version: (row?.version ?? 0) + 1, updatedAt: tick() });
+  };
+  return { konto: { base: "https://konto.example", fetch: f.fn } as Konto, calls: f.calls, docs, seed };
+}
+
+/** `src/account/hosted-ruleset.ts`: the saved ruleset following the account. */
+async function hostedRulesetSelftest(record: (name: string, expected: string, actual: string) => void): Promise<void> {
+  const rs = (name: string, rules = 0): SavedRuleset => ({
+    fileName: `${name}.ruleset.json`,
+    ruleset: { formatVersion: 2, name, ifcVersions: ["IFC4"], rules: Array.from({ length: rules }, () => ({}) as Rule) },
+  });
+  const shown = (s: Awaited<ReturnType<typeof syncOnSignIn>>) =>
+    s.kind === "remote" ? `remote ${s.key} ${s.saved.ruleset.rules.length}` : s.kind === "local-only" ? `local-only ${s.reason}` : s.kind;
+
+  // A cold device: nothing in this browser, two configs in the account.
+  {
+    const p = fakePlatform();
+    p.seed(rs("Older", 1));
+    p.seed(rs("Newer", 2));
+    const s = await syncOnSignIn(p.konto, "o1", null);
+    record("hosted ruleset: cold device loads the account's most recently updated config", "remote Newer.ruleset.json 2", shown(s));
+    record(
+      "hosted ruleset: cold device only lists, never writes; org-wide, tool ifc-check, kind ruleset",
+      "GET https://konto.example/api/orgs/o1/state?tool=ifc-check&kind=ruleset",
+      p.calls.map((c) => `${c.init.method ?? "GET"} ${c.url}`).join(" | "),
+    );
+    record("hosted ruleset: an empty account and nothing local is none", "none", shown(await syncOnSignIn(fakePlatform().konto, "o1", null)));
+  }
+
+  // First sign-in with a local copy: adopted with ifAbsent.
+  {
+    const p = fakePlatform();
+    const s = await syncOnSignIn(p.konto, "o1", rs("Mine", 3));
+    const put = p.calls.find((c) => c.init.method === "PUT");
+    const h = put?.init.headers as Record<string, string> | undefined;
+    record("hosted ruleset: first sign-in adopts the browser copy into the account", "remote Mine.ruleset.json 3 v1", `${shown(s)} v${p.docs.get("ifc-check/ruleset/Mine.ruleset.json")?.version}`);
+    record(
+      "hosted ruleset: adoption is PUT …/state/ifc-check/ruleset/<file name> {data, ifAbsent: true}, JSON, with credentials",
+      "https://konto.example/api/orgs/o1/state/ifc-check/ruleset/Mine.ruleset.json true undefined application/json include",
+      `${put?.url} ${JSON.parse(String(put?.init.body)).ifAbsent} ${JSON.parse(String(put?.init.body)).baseVersion} ${h?.["content-type"]} ${put?.init.credentials}`,
+    );
+  }
+
+  // The account already has this key: it wins, untouched.
+  {
+    const p = fakePlatform();
+    p.seed(rs("Mine", 5));
+    const s = await syncOnSignIn(p.konto, "o1", rs("Mine", 1));
+    const row = p.docs.get("ifc-check/ruleset/Mine.ruleset.json");
+    record(
+      "hosted ruleset: what the account already has under the key wins and is not overwritten",
+      "remote Mine.ruleset.json 5 v1",
+      `${shown(s)} v${row?.version}`,
+    );
+  }
+
+  // Saves: baseVersion, then a conflict from another device.
+  {
+    const p = fakePlatform();
+    const first = await saveToAccount(p.konto, "o1", rs("Mine", 1), new Map());
+    record("hosted ruleset: a first save creates (201, v1)", "saved 1", first.kind === "saved" ? `saved ${first.version}` : first.reason);
+    const versions = new Map([["Mine.ruleset.json", 1]]);
+    const second = await saveToAccount(p.konto, "o1", rs("Mine", 2), versions);
+    const last = p.calls.at(-1);
+    record(
+      "hosted ruleset: a later save sends the known version as baseVersion",
+      "saved 2 baseVersion 1",
+      `${second.kind === "saved" ? `saved ${second.version}` : second.reason} baseVersion ${JSON.parse(String(last?.init.body)).baseVersion}`,
+    );
+    p.seed(rs("Mine", 9)); // another device: v3
+    const mine = await saveToAccount(p.konto, "o1", rs("Mine", 4), new Map([["Mine.ruleset.json", 2]]));
+    const after = p.docs.get("ifc-check/ruleset/Mine.ruleset.json");
+    record(
+      "hosted ruleset: a version conflict (409) re-reads and writes the user's edit over it",
+      "saved 4 rules 4 [PUT 409, GET, PUT 200]",
+      `${mine.kind === "saved" ? `saved ${mine.version}` : mine.reason} rules ${(after?.data as { ruleset: { rules: unknown[] } }).ruleset.rules.length} [${p.calls
+        .slice(-3)
+        .map((c) => (c.init.method === "PUT" ? `PUT ${JSON.parse(String(c.init.body)).baseVersion === 2 ? 409 : 200}` : "GET"))
+        .join(", ")}]`,
+    );
+    const p2 = fakePlatform();
+    p2.seed(rs("Mine", 1));
+    const blind = await saveToAccount(p2.konto, "o1", rs("Mine", 6), new Map());
+    record(
+      "hosted ruleset: a create where the account already has the key (409 exists) re-reads and updates",
+      "saved 2",
+      blind.kind === "saved" ? `saved ${blind.version}` : blind.reason,
+    );
+  }
+
+  // Refusals: saved locally only.
+  {
+    const save = async (p: ReturnType<typeof fakePlatform>, saved = rs("Mine", 1)) => {
+      const r = await saveToAccount(p.konto, "o1", saved, new Map());
+      return r.kind === "saved" ? "saved" : `local-only ${r.reason}`;
+    };
+    record("hosted ruleset: 402 no hosted state is saved locally only", "local-only 402 plan has no hosted state", await save(fakePlatform({ hosted: false })));
+    const full = fakePlatform({ maxDocs: 1 });
+    full.seed(rs("Other"));
+    record("hosted ruleset: 402 quota is saved locally only", "local-only 402 quota", await save(full));
+    record("hosted ruleset: 403 is saved locally only", "local-only 403 forbidden", await save(fakePlatform({ forbid: true })));
+    const huge = rs("Huge");
+    huge.ruleset.description = "x".repeat(1024 * 1024);
+    const big = fakePlatform();
+    record("hosted ruleset: over 1 MB is not sent, saved locally only", "local-only 413 document too large 0", `${await save(big, huge)} ${big.calls.length}`);
+    const down = { base: "https://konto.example", fetch: (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch };
+    const r = await saveToAccount(down, "o1", rs("Mine"), new Map());
+    record("hosted ruleset: the platform unreachable is saved locally only", "local-only 0 Failed to fetch", r.kind === "saved" ? "saved" : `local-only ${r.reason}`);
+    record(
+      "hosted ruleset: sign-in adoption refused (402) keeps the browser copy",
+      "local-only 402 plan has no hosted state",
+      shown(await syncOnSignIn(fakePlatform({ hosted: false }).konto, "o1", rs("Mine"))),
+    );
+  }
+
+  // «Fjern»: the account's copy goes too.
+  {
+    const p = fakePlatform();
+    p.seed(rs("Mine"));
+    const gone = await removeFromAccount(p.konto, "o1", "Mine.ruleset.json");
+    record(
+      "hosted ruleset: remove deletes the account's document (DELETE, credentials)",
+      "null 0 DELETE include",
+      `${gone} ${p.docs.size} ${p.calls.at(-1)?.init.method} ${p.calls.at(-1)?.init.credentials}`,
+    );
+    record("hosted ruleset: the key is the file name, else default", "a.ruleset.json default", `${rulesetKey(rs("a"))} ${rulesetKey({ fileName: " ", ruleset: rs("b").ruleset })}`);
+  }
 }
 
 /* ------------------------------------------------------- MMI presets */
@@ -3037,9 +3619,10 @@ function stepTemplateSelftest(record: (name: string, expected: string, actual: s
   record("step template Etasjer refuses: a file without the sheet", "Etasjer", refused(() => readLevelsXlsx(codesFile)));
 }
 
-/** Oppsett's Fase, Materiale / Produkt and Mengdetype steps
- *  (`src/ui/layer-steps.ts`): what each writes lints clean, emptied lists
- *  leave nothing behind, and the live check judges as the standard layer. */
+/** Oppsett's Fase and Materiale / Produkt steps (`src/ui/layer-steps.ts`):
+ *  what each writes lints clean, emptied lists leave nothing behind, and the
+ *  live check judges as the standard layer. The mengdetype cascade has no
+ *  step since 2026-10-05; the same functions still write and judge it. */
 function layerStepSelftest(record: (name: string, expected: string, actual: string) => void): void {
   const errors = (r: Ruleset) => lintRuleset(r).filter((i) => i.severity === "error").map((i) => i.code).join(",") || "none";
   const mmi = {
@@ -3075,7 +3658,7 @@ function layerStepSelftest(record: (name: string, expected: string, actual: stri
   );
   const qto = withLayerSources(base, "mengdetype", [prop("Mengde", "Mengdetype"), { classification: {} }]);
   record(
-    "layer step Mengdetype: the mengdetype list, lint clean",
+    "layer cascade mengdetype: the mengdetype list, lint clean",
     '[{"property":{"propertySet":"Mengde","name":"Mengdetype"}},{"classification":{}}] none',
     `${JSON.stringify(qto.projectLayer?.["material-product"]?.mengdetype)} ${errors(qto)}`,
   );
@@ -3098,7 +3681,7 @@ function layerStepSelftest(record: (name: string, expected: string, actual: stri
   };
   record("layer live check Fase: PEnum_ElementStatus, folded", "ok ok not-in-list | 4 2", states("phase", base, ["new", " EXISTING ", "NY"]));
   record("layer live check Fase: the MMI table's phases once Via MMI is listed", "ok ok not-in-list | 4 2", states("phase", phase, ["new", "NY", "Ferdig"]));
-  record("layer live check Mengdetype: telleobjekt / mengdeobjekt decide", "ok ok not-in-list | 4 2", states("mengdetype", base, ["Telleobjekt", " mengdeobjekt", "avhenger"]));
+  record("layer live check mengdetype: telleobjekt / mengdeobjekt decide", "ok ok not-in-list | 4 2", states("mengdetype", base, ["Telleobjekt", " mengdeobjekt", "avhenger"]));
   record("layer live check Produkt: any value", "ok ok | 4 0", states("product", base, ["AB-123", "x"]));
   record("layer live check Materiale: a usable name", "ok not-in-list not-in-list | 2 4", states("material", base, ["Betong B35", "RAL 9010", "Vegg"]));
 }
@@ -3164,6 +3747,742 @@ function setupWalkSelftest(record: (name: string, expected: string, actual: stri
     "system-classification:ns3451 component-classification:ns3457-8",
     `system-classification:${defaultCodeList("system-classification")} component-classification:${defaultCodeList("component-classification")}`,
   );
+
+  // The walk's proposals (src/ui/setup/candidates.ts): ranked by the step's
+  // own check over the values, never by a name.
+  const choice = (set: string, name: string, values: [string, number][]): PsetChoice => {
+    const n = values.reduce((sum, [, k]) => sum + k, 0);
+    return { set, objects: n, props: [{ name, n, valued: n, values: values.map(([v, k]) => ({ v, n: k })), distinct: values.length, exact: true }] };
+  };
+  const ranked = (choices: PsetChoice[], role: MappingRole, check: CodeLookupCheck | CopyObjectCheck) =>
+    rankCandidates(choices, role, check, [])
+      .map((c) => `${c.set}.${c.name}:${c.preview.totals.ok}${c.extract && c.extract !== (check as CodeLookupCheck).extract ? `@${c.extract}` : ""}`)
+      .join(" ") || "none";
+  const blankProp = { property: { propertySet: "", name: "" } };
+  const sys: CodeLookupCheck = { type: "code-lookup", source: blankProp, list: "ns3451", target: "occurrence", extract: defaultExtract("system-classification") };
+  record(
+    "walk candidates Systemkode: the code before its name is found, a name-free property beside it",
+    "Klass.NS3451:12@^(\\d{3}).* Other.Kode:3",
+    ranked(
+      [choice("Klass", "NS3451", [["231 Bærevegger", 10], ["232 Ikke-bærende", 2]]), choice("Other", "Kode", [["231", 3]]), choice("Dim", "Text", [["Vegg", 40]])],
+      "system-classification",
+      sys,
+    ),
+  );
+  const mmi: CodeLookupCheck = { type: "code-lookup", source: blankProp, codes: [], extract: defaultExtract("progress-code") };
+  record(
+    "walk candidates MMI: with no codes, ranked by the presets' codes; a width that passes by accident (2 of 52) is none",
+    "P.MMI:8",
+    ranked([choice("Dim", "Width", [["123", 50], ["300", 2]]), choice("P", "MMI", [["300", 5], ["400", 3]])], "progress-code", mmi),
+  );
+  record(
+    "walk candidates Duplikat objekt: a new rule names no value, so nothing is proposed",
+    "none",
+    ranked([choice("NONS_Process", "DuplicateOwnedBy", [["ARK", 5]])], "copy-object", { type: "copy-object", source: blankProp, copy: [], own: [] }),
+  );
+  record(
+    "walk candidates Duplikat objekt: values the rule names are known",
+    "NONS_Process.DuplicateOwnedBy:5",
+    ranked([choice("NONS_Process", "DuplicateOwnedBy", [["ARK", 5], ["X", 1]]), choice("S", "Y", [["Z", 9]])], "copy-object", {
+      type: "copy-object",
+      source: blankProp,
+      copy: ["ark"],
+      own: [],
+    }),
+  );
+  record("walk candidates: no property passing is no proposal", "none", ranked([choice("Dim", "Text", [["Vegg", 40]])], "system-classification", sys));
+  {
+    // NS 3451's level: a property holding only two-digit codes is a strong
+    // Forslag with no level and under 2, and no candidate under 3+.
+    const twoDigit = [choice("Klass", "NS3451", [["22", 6], ["24", 4]])];
+    const strongOf = (check: CodeLookupCheck) =>
+      rankCandidates(twoDigit, "system-classification", check, [])
+        .map((c) => `${c.set}.${c.name}:${c.preview.totals.ok}${c.strong ? " strong" : ""}`)
+        .join(" ") || "none";
+    record(
+      "walk candidates Systemkode, level: two-digit codes are strong unset and under 2, none under 3+",
+      "Klass.NS3451:10 strong | Klass.NS3451:10 strong | none",
+      [undefined, 2, 3].map((minLevel) => strongOf({ ...sys, ...(minLevel === undefined ? {} : { minLevel }) })).join(" | "),
+    );
+    const std = POFIN_SOURCES[ROLE_STANDARD["system-classification"]];
+    const stdProp = "property" in std.source ? std.source.property : { propertySet: "", name: "" };
+    const stdChoices = [choice(stdProp.propertySet, stdProp.name, [["23.001", 4], ["231.001", 6]])];
+    record(
+      "standard option Systemkode, level 3+: the standard's preview fails the two-digit code",
+      "6 4 | 10 0",
+      [{ ...sys, minLevel: 3 }, sys]
+        .map((check) => {
+          const p = standardOption("system-classification", check, stdChoices, []).preview;
+          return `${p?.totals.ok} ${p?.totals["not-in-list"]}`;
+        })
+        .join(" | "),
+    );
+  }
+  // Rendered 2026-10-05: `MMI.MMI dato` (20.05.2025 reads as NS 3451 class 20
+  // in the standard's form) was pre-picked as Systemkode, and on a Revit
+  // export `BaseQuantities.CrossSectionArea` passed as NS 3451.
+  record(
+    "walk candidates Systemkode: a date is no code, a quantity set is none, a property naming the list leads",
+    "BYGNINGSDEL.NS 3451 (2-sifret):30",
+    ranked(
+      [
+        choice("MMI", "MMI dato", [["20.05.2025", 39]]),
+        choice("BaseQuantities", "CrossSectionArea", [["21.5", 2]]),
+        choice("BYGNINGSDEL", "NS 3451 (2-sifret)", [["23", 30]]),
+      ],
+      "system-classification",
+      sys,
+    ),
+  );
+  record(
+    "walk candidates: only a strong candidate (named, or >= 80 % passing) may be pre-picked",
+    "Klass.NS3451:true Mixed.Kode:false",
+    rankCandidates(
+      [choice("Klass", "NS3451", [["231", 2], ["Vegg", 8]]), choice("Mixed", "Kode", [["231", 6], ["Vegg", 4]])],
+      "system-classification",
+      sys,
+      [],
+    )
+      .map((c) => `${c.set}.${c.name}:${c.strong}`)
+      .join(" "),
+  );
+  record(
+    "walk candidates Funksjonskode: values that read as codes are listed, pre-picked only from a property naming the list",
+    "MMI.MMI signatur:false P.Komp:false",
+    rankCandidates(
+      [choice("MMI", "MMI signatur", [["AB", 30], ["DUZ", 7]]), choice("P", "Komp", [["DUZ007", 9], ["AB12", 3]])],
+      "component-classification",
+      { type: "code-lookup", source: blankProp, list: "ns3457-8", target: "occurrence", extract: defaultExtract("component-classification") },
+      [],
+    )
+      .map((c) => `${c.set}.${c.name}:${c.strong}`)
+      .sort()
+      .join(" "),
+  );
+  record(
+    "not a material: each example the walk shows is refused by its own pattern",
+    NOT_A_MATERIAL.map(() => "refused").join(" "),
+    NOT_A_MATERIAL_EXAMPLES.map((v, i) => (NOT_A_MATERIAL[i].test(v) ? "refused" : `taken:${v}`)).join(" "),
+  );
+
+  // The standard (src/engine/pofin-standard.ts): POFIN 2.1's sources, each
+  // Uttrekk one group, the standard's own examples read to their codes.
+  record(
+    "pofin standard: every source is a set and a name, or the type's Name",
+    "systemkode:NONS_Reference.RefPriSysOcc forekomst:NONS_Reference.RefCompOcc objekttypenavn:type.Name lokasjon-system:NONS_Reference.RefPriSysLoc prosesstatuskode:NONS_Process.ProcessStatus duplikat-objekt:NONS_Process.DuplicateOwnedBy",
+    Object.values(POFIN_SOURCES)
+      .map((s) => `${s.key}:${"property" in s.source ? `${s.source.property.propertySet}.${s.source.property.name}` : "attribute" in s.source ? `${s.target}.${s.source.attribute}` : "?"}`)
+      .join(" "),
+  );
+  const pofinCodes = (extract: string, list: "ns3451" | "ns3457-8", values: string[]) =>
+    previewExtract({ extract, list }, values.map((v) => ({ v, n: 1 })))
+      .rows.map((r) => `${r.v}>${r.code ?? "-"}:${r.state}`)
+      .join(" ");
+  record(
+    "pofin Systemkode: NS 3451 class, then .running number (and .sub number); the class is checked",
+    "2341.001>2341:ok 3622.002>3622:ok 2341.001.2>2341:ok 9999.001>9999:not-in-list 2341>-:no-match",
+    pofinCodes(POFIN_SOURCES.systemkode.extract!, "ns3451", ["2341.001", "3622.002", "2341.001.2", "9999.001", "2341"]),
+  );
+  record(
+    "pofin Forekomst: NS 3457-8 class, then the running number with no separator; the class is the component code",
+    "DUZ007>DUZ:ok AB12>AB:ok ZZZ007>ZZZ:not-in-list DUZ.001>-:no-match",
+    pofinCodes(POFIN_SOURCES.forekomst.extract!, "ns3457-8", ["DUZ007", "AB12", "ZZZ007", "DUZ.001"]),
+  );
+  record(
+    "pofin Objekttypenavn: NS 3457-8 class + . + type number",
+    "DUZ.001>DUZ:ok DUZ001>-:no-match",
+    pofinCodes(POFIN_SOURCES.objekttypenavn.extract!, "ns3457-8", ["DUZ.001", "DUZ001"]),
+  );
+  // The example each step's TO shows (the walk's mapping layout) is a value
+  // of the standard's own form: its Uttrekk, where it has one, reads it.
+  record(
+    "pofin examples: the form TO shows passes the standard's own Uttrekk",
+    "systemkode:2341.001:ok forekomst:DUZ007:ok objekttypenavn:DUZ.001:ok lokasjon-system:ByggA prosesstatuskode:400 duplikat-objekt:RIV",
+    Object.values(POFIN_SOURCES)
+      .map((s) => `${s.key}:${s.example}${s.extract ? `:${new RegExp(s.extract).test(s.example) ? "ok" : "no-match"}` : ""}`)
+      .join(" "),
+  );
+  const fun: CodeLookupCheck = { type: "code-lookup", source: blankProp, list: "ns3457-8", target: "occurrence", extract: defaultExtract("component-classification") };
+  const funStd = standardOption("component-classification", fun, [choice("NONS_Reference", "RefCompOcc", [["DUZ007", 4], ["ZZZ1", 1]])], []);
+  const sysStd = standardOption("system-classification", sys, [choice("Klass", "NS3451", [["231", 9]])], []);
+  record(
+    "walk standard: Funksjonskode reads RefCompOcc with the standard's Uttrekk; a model without it counts 0",
+    `NONS_Reference.RefCompOcc hits=5 ok=4 extract=${POFIN_SOURCES.forekomst.extract} | NONS_Reference.RefPriSysOcc hits=0 preview=null`,
+    `${funStd.set}.${funStd.name} hits=${funStd.hits} ok=${funStd.preview?.totals.ok} extract=${(funStd.check as CodeLookupCheck).extract} | ${sysStd.set}.${sysStd.name} hits=${sysStd.hits} preview=${sysStd.preview}`,
+  );
+  record(
+    "walk pre-pick: a saved source the models lack never wins over the standard or a candidate with hits",
+    "standard candidate saved saved saved standard saved",
+    [
+      prePick(5, { hits: 0, chosen: false }, 2),
+      prePick(0, { hits: 0, chosen: false }, 2),
+      prePick(0, { hits: 0, chosen: false }, 0),
+      prePick(5, { hits: 3, chosen: false }, 2),
+      prePick(5, { hits: null, chosen: false }, 0),
+      prePick(0, null, 0),
+      prePick(5, { hits: 0, chosen: true }, 2),
+    ].join(" "),
+  );
+  record(
+    "walk Krav line: each list's three example codes are in the list and not reserved",
+    "ns3457-8 3 ok | ns3451 3 ok",
+    CODE_LIST_IDS.map((id) => {
+      const list = CODE_LISTS[id];
+      const ok = LIST_EXAMPLES[id].filter((c) => c in list.codes && !(list.reserved ?? []).includes(c)).length;
+      return `${id} ${ok} ${ok === 3 && LIST_EXAMPLES[id].length === 3 ? "ok" : "BAD"}`;
+    }).join(" | "),
+  );
+  record(
+    "walk bar: green only against a loaded model (confirmed here, or a saved source with hits); a saved answer unchecked is neutral",
+    "saved saved open open done done saved saved open done",
+    [
+      segmentState(false, false, { hits: 12 }),
+      segmentState(false, true, { hits: 12 }),
+      segmentState(false, true, null),
+      segmentState(false, false, null),
+      segmentState(true, false, { hits: 12 }),
+      segmentState(true, true, { hits: 0 }),
+      segmentState(true, false, { hits: 0 }),
+      segmentState(true, false, { hits: null }),
+      segmentState(true, false, null),
+      segmentState(true, true, null),
+    ].join(" "),
+  );
+}
+
+/* -------------------------------------------------------------------- TFM */
+
+/** The TFM builder's engine (`src/engine/tfm.ts`), the tfm check
+ *  (`evaluate.ts`: shape, then agreement per bound part), its report row,
+ *  lint, schema, the JSON and workbook round trips, and the walk's
+ *  proposals. */
+function tfmSelftest(record: Record_): void {
+  const segs = (sequence: readonly TfmToken[], value: string) => {
+    const p = tfmMatcher(sequence).parse(value);
+    return p.ok ? p.segments.map((s) => s.text).join("|") : `off@${p.at}:${p.token}`;
+  };
+  record("tfm: the Statsbygg example parses into its parts", "+|123456|=|360|.|001|-|JV|401", segs(STATSBYGG_SEQUENCE, STATSBYGG_EXAMPLE));
+  record(
+    "tfm: the Statsbygg sequence compiles, one group per token, anchored both ends",
+    "^(\\+)([A-Za-z0-9]{6})(=)(\\d{3})(\\.)(\\d{3})(-)([A-Z]{2})(\\d{3})$",
+    tfmRegexSource(STATSBYGG_SEQUENCE),
+  );
+  record("tfm: the Statsbygg sequence as the summary names it", "+ Lokasjon = Systemkode . Løpenummer - Komponent Komp.nr", formatSequence(STATSBYGG_SEQUENCE));
+  record(
+    "tfm: off the sequence, where and at which token",
+    "off@12:5 off@21:9 off@0:0 off@0:0",
+    ["+123456=360.01-JV401", "+123456=360.001-JV401 X", "=360.001", ""].map((v) => segs(STATSBYGG_SEQUENCE, v)).join(" "),
+  );
+  // tfm-check's own default (Systemkode . Etasje - Komponent Løpenummer),
+  // with a digit lock splitting "103" as tfm-check documents it.
+  const adapted: TfmToken[] = [
+    { part: "Systemkode" },
+    { sep: "." },
+    { part: "Etasje", digits: 1 },
+    { part: "Subnr" },
+    { sep: "-" },
+    { part: "Komponent" },
+    { part: "Løpenummer" },
+  ];
+  record("tfm: an adapted sequence, Etasje locked to one digit", "360|.|1|03|-|JV|001", segs(adapted, "360.103-JV001"));
+  record("tfm: literal text is part of the shape", "RIV-|360 off@0:0", `${segs([{ text: "RIV-" }, { part: "Systemkode" }], "RIV-360")} ${segs([{ text: "RIV-" }, { part: "Systemkode" }], "RIE-360")}`);
+  record(
+    "tfm: a chip's example fits its digit lock; the standard's text otherwise",
+    "0001 360 JV ++",
+    [exampleText({ part: "Løpenummer", digits: 4 }), exampleText({ part: "Systemkode" }), exampleText({ part: "Komponent" }), exampleText({ sep: "++" })].join(" "),
+  );
+  record(
+    "tfm: move a token",
+    "Lokasjon + =",
+    moveToken(STATSBYGG_SEQUENCE, 0, 1)
+      .slice(0, 3)
+      .map((t) => ("part" in t ? t.part : "sep" in t ? t.sep : t.text))
+      .join(" "),
+  );
+  record(
+    "tfm: agreement is literal, a code before its name included",
+    "true true false false",
+    [agrees("360", "360"), agrees("360", "360 Ventilasjon"), agrees("360", "3601"), agrees("36", "360 Ventilasjon")].map(String).join(" "),
+  );
+  record("tfm: a three-letter NS 3457-8 code never takes Komponent's form", "false true", `${fitsPart({ part: "Komponent" }, "QLD")} ${fitsPart({ part: "Komponent" }, "JV")}`);
+
+  // A synthetic model: six walls on two storeys, the TFM string, the two
+  // classification codes, the building number.
+  const wall = (guid: string, storey: string) => ({
+    guid, entity: "IFCWALL", name: guid, predefined_type: null, object_type: null, tag: null,
+    storey_guid: storey, parent_guid: null, type_name: null, typed: false, materials: [],
+    is_external: null, fire_rating: null, load_bearing: null,
+  });
+  const prop = (guid: string, set: string, name: string, value: string) => ({ guid, pset_name: set, prop_name: name, value });
+  const rows: [string, string, string | null, string | null, string][] = [
+    // guid, storey, TFM, NS 3451, building
+    ["w1", "s1", "+123456=360.001-JV401", "360 Ventilasjon", "123456"],
+    ["w2", "s1", "+123456=361.002-JV402", "360 Ventilasjon", "123456"],
+    ["w3", "s2", "+123456=360.01-JV401", "360 Ventilasjon", "123456"],
+    ["w4", "s2", null, "360 Ventilasjon", "123456"],
+    ["w5", "s2", "+654321=360.003-JV403", "360 Ventilasjon", "123456"],
+    ["w6", "s2", "+123456=360.004-JV404", null, "123456"],
+  ];
+  const graph: ModelGraph = {
+    schema: "IFC4",
+    products: rows.map(([g, s]) => wall(g, s)),
+    contained_in: rows.map(([g, s]) => ({ product_guid: g, storey_guid: s })),
+    aggregates: [], voids: [], buildings: [], sites: [], spaces: [],
+    storeys: [{ guid: "s1", name: "01", elevation: 0 }, { guid: "s2", name: "02", elevation: 3000 }],
+    psets: rows.flatMap(([g, , tfm, ns, bygg]) => [
+      ...(tfm === null ? [] : [prop(g, "Prosjekt", "TFM", tfm)]),
+      ...(ns === null ? [] : [prop(g, "Klass", "NS3451", ns)]),
+      prop(g, "Klass", "NS3457", "QLD"),
+      prop(g, "Bygg", "Nr", bygg),
+    ]),
+    classifications: [],
+  };
+  const summary: ModelSummary = {
+    schema: "IFC4", length_unit: "MILLIMETRE", unit_scale: 0.001, unit_resolved: true,
+    authoring_app: null, project_name: null, duplicate_step_ids: 0, products: rows.length,
+  };
+  const property = (propertySet: string, name: string) => ({ property: { propertySet, name } });
+  const tfmRule = (check: Partial<TfmCheck> = {}, id = "tfm"): Rule => ({
+    id, kind: "extended", name: "TFM", select: { entity: { group: "physicalElement" } },
+    check: { type: "tfm", source: property("Prosjekt", "TFM"), sequence: [...STATSBYGG_SEQUENCE], bindings: { Lokasjon: property("Bygg", "Nr") }, ...check },
+  });
+  const classRule = (mapping: "system-classification" | "component-classification", set: string, name: string, list: "ns3451" | "ns3457-8", extract: string): Rule => ({
+    id: mapping, kind: "extended", name: mapping, mapping, select: { entity: { group: "physicalElement" } },
+    check: { type: "code-lookup", list, target: "occurrence", source: property(set, name), extract },
+  });
+  const base = { ...SAMPLE_RULESET, rules: [] } as Ruleset;
+  const full: Ruleset = {
+    ...base,
+    rules: [
+      classRule("system-classification", "Klass", "NS3451", "ns3451", "^(\\d{3})"),
+      classRule("component-classification", "Klass", "NS3457", "ns3457-8", "^([A-Z]{2,3})$"),
+      tfmRule(),
+    ],
+  };
+  const tfmOf = (ruleset: Ruleset) => evaluateRuleset(ruleset, graph, summary, "P_RIV.ifc").results.find((r) => r.ruleId === "tfm")!;
+  const result = tfmOf(full);
+  const partsText = (r: typeof result) =>
+    (r.tfm ?? []).map((p) => `${p.part}:${p.shapeOnly ?? `${p.agree}/${p.disagree}/${p.unknown}`}`).join(" ");
+  record(
+    "tfm check: shape and agreement per element",
+    "fail 6/4 [w2:disagree-systemkode, w3:no-match, w4:empty, w5:disagree-lokasjon]",
+    `${result.state} ${result.applicable}/${result.failed} [${result.findings.map((f) => `${f.guid}:${f.code}`).join(", ")}]`,
+  );
+  record("tfm check: coverage", "met 2 deviating 3 missing 1 hits 5", `met ${result.coverage?.met} deviating ${result.coverage?.deviating} missing ${result.coverage?.missing} hits ${result.coverage?.sourceHits}`);
+  record(
+    "tfm check: per part, compared or shape only and why",
+    "Lokasjon:3/1/0 Systemkode:2/1/1 Løpenummer:no-binding Komponent:not-comparable Komp.nr:no-binding",
+    partsText(result),
+  );
+  const noSystem = tfmOf({ ...full, rules: [full.rules[1], tfmRule({ bindings: undefined })] });
+  record(
+    "tfm check: a skipped step and no Lokasjon binding leave their parts shape only",
+    "Lokasjon:unbound Systemkode:unbound | fail 6/2",
+    `${partsText(noSystem).split(" ").slice(0, 2).join(" ")} | ${noSystem.state} ${noSystem.applicable}/${noSystem.failed}`,
+  );
+  const storeyRuleset: Ruleset = {
+    ...base,
+    storeys: {
+      plane: "OKFG", tolerance: { aboveMm: 0, belowMm: 0 }, nameWindowMm: null, nearMm: 0,
+      levels: [{ name: "01", elevation: 0 }, { name: "02", elevation: 3 }],
+    },
+    rules: [tfmRule({ sequence: [{ part: "Etasje" }, { sep: "-" }, { part: "Rom" }], bindings: undefined, source: property("Klass", "NS3457") })],
+  };
+  const etasje = (value: (g: string) => string) =>
+    evaluateRuleset(
+      storeyRuleset,
+      { ...graph, psets: rows.map(([g]) => prop(g, "Klass", "NS3457", value(g))) },
+      summary,
+      "P_RIV.ifc",
+    ).results[0];
+  const floors = etasje((g) => (g === "w1" ? "01-101" : g === "w2" ? "02-102" : "02-201"));
+  record(
+    "tfm check: Etasje agrees with the storey as a level; Rom is not exposed",
+    "Etasje:5/1/0 Rom:not-exposed [w2:disagree-etasje]",
+    `${partsText(floors)} [${floors.findings.map((f) => `${f.guid}:${f.code}`).join(", ")}]`,
+  );
+  const noFloors = evaluateRuleset({ ...storeyRuleset, storeys: undefined }, graph, summary, "P_RIV.ifc").results[0];
+  record("tfm check: no Etasjeoppsett, Etasje is shape only", "Etasje:unbound", partsText(noFloors).split(" ")[0]);
+
+  // The report row carries the per-part tally; the board's door reads the
+  // same subjects.
+  const report = reportRows({
+    model: { file: "P_RIV.ifc", schema: "IFC4", sha256: "" },
+    graph: graph as unknown as IfcGraph,
+    summary: summary as unknown as IfcSummary,
+    checks: [],
+    ruleset: full,
+    evaluation: evaluateRuleset(full, graph, summary, "P_RIV.ifc"),
+  }).find((r) => r.mapping === "tfm");
+  record(
+    "tfm report row: mapping, state, dekning, kilder and deler",
+    "tfm fail 6=2+3+1 Prosjekt.TFM prosjekt | Systemkode system-classification 2/1/1 · Komponent - not-comparable",
+    report
+      ? `${report.mapping} ${report.state} ${report.dekning.grunnlag}=${report.dekning.oppfylt}+${report.dekning.avvik}+${report.dekning.mangler} ` +
+          `${report.dekning.kilder[0]?.navn} ${report.dekning.kilder[0]?.lag} | ` +
+          [report.deler?.[1], report.deler?.[3]]
+            .map((d) => (d ? `${d.del} ${d.kun_form ? `- ${d.kun_form}` : `${d.kilde} ${d.samsvar}/${d.avvik}/${d.uten_verdi}`}` : "?"))
+            .join(" · ")
+      : "no row",
+  );
+  record(
+    "tfm requirement: shown once configured, absent otherwise",
+    "tfm fail | none",
+    `${requirements(report ? [report] : []).find((r) => r.key === "tfm")?.key ?? "none"} ${report?.state ?? ""} | ${requirements([]).find((r) => r.key === "tfm")?.key ?? "none"}`,
+  );
+  const subjects = codeLookupSubjects(full, full.rules[2] as ExtendedRule, graph, "P_RIV.ifc", summary);
+  record("tfm board door: the subjects the rule judged", "w1:ok w2:deviating w3:deviating w4:missing w5:deviating w6:ok", subjects.map((s) => `${s.guid}:${s.state}`).join(" "));
+
+  // Lint, schema, JSON and workbook round trips.
+  const tfmLint = (rules: unknown[]) => lintCodes({ ...base, rules } as unknown as Ruleset);
+  record("tfm lint: the full ruleset is clean", "none", lintCodes(full));
+  record(
+    "tfm lint refuses",
+    "tfm-sequence-empty | tfm-part-unknown | tfm-digits-part | material-source-slot | mapping-duplicate | tfm-binding-unused | mapping-unknown",
+    [
+      tfmLint([tfmRule({ sequence: [] })]),
+      tfmLint([tfmRule({ sequence: [{ part: "Bygg" as TfmPart }] })]),
+      tfmLint([tfmRule({ sequence: [{ part: "Komponent", digits: 2 }] })]),
+      tfmLint([tfmRule({ source: { material: {} } })]),
+      tfmLint([tfmRule(), tfmRule({}, "tfm-2")]),
+      lintRuleset({ ...base, rules: [tfmRule({ sequence: [{ part: "Systemkode" }] })] })
+        .filter((i) => i.severity === "warning" && i.code.startsWith("tfm"))
+        .map((i) => i.code)
+        .join(",") || "none",
+      tfmLint([{ ...classRule("system-classification", "Klass", "NS3451", "ns3451", "^(\\d{3})"), mapping: "tfm" }]),
+    ].join(" | "),
+  );
+  record("tfm schema: the full ruleset validates", "valid", shapeErrors(full).length === 0 ? "valid" : shapeErrors(full).map((e) => `${e.path} ${e.message}`).join(" | "));
+  record(
+    "tfm schema: an unknown part and a digit count of 0 are refused",
+    "rejected rejected",
+    [tfmRule({ sequence: [{ part: "Bygg" as TfmPart }] }), tfmRule({ sequence: [{ part: "Rom", digits: 0 }] })]
+      .map((rule) => (shapeErrors({ ...base, rules: [rule] }).length > 0 ? "rejected" : "accepted"))
+      .join(" "),
+  );
+  const json = JSON.parse(JSON.stringify(full)) as Ruleset;
+  record("tfm JSON round trip: equal, clean and valid", "equal none valid", `${rulesetDiff(json, full) === null ? "equal" : "differs"} ${lintCodes(json)} ${shapeErrors(json).length === 0 ? "valid" : "invalid"}`);
+  let workbook: string;
+  try {
+    const back = readRulesetXlsx(writeRulesetXlsx(full)).ruleset;
+    workbook = rulesetDiff(back, canonicalRuleset(full)) ?? "equal";
+  } catch (error) {
+    workbook = error instanceof Error ? error.message : String(error);
+  }
+  record("tfm workbook round trip (Andre regler, one JSON per rule): equal", "equal", workbook);
+
+  // The walk's proposals.
+  const choice = (set: string, name: string, values: [string, number][]): PsetChoice => {
+    const n = values.reduce((sum, [, k]) => sum + k, 0);
+    return { set, objects: n, props: [{ name, n, valued: n, values: values.map(([v, k]) => ({ v, n: k })), distinct: values.length, exact: true }] };
+  };
+  const choices = [
+    choice("Prosjekt", "TFM", [["+123456=360.001-JV401", 3], ["360.001", 1]]),
+    choice("Prosjekt", "Merke", [["+123456=360.001-JV401", 1], ["x", 5]]),
+    choice("Bygg", "Nr", [["123456", 4]]),
+    choice("Dim", "Text", [["Vegg", 40]]),
+  ];
+  record(
+    "tfm walk: properties ranked by strings of the standard",
+    "Prosjekt.TFM:3 Prosjekt.Merke:1",
+    rankTfmCandidates(choices, STATSBYGG_SEQUENCE).map((c) => `${c.set}.${c.name}:${c.preview.totals.ok}`).join(" "),
+  );
+  record(
+    "tfm walk: Lokasjon's binding proposed by the values it shares",
+    "Bygg.Nr:4",
+    rankPartBindings(choices, STATSBYGG_SEQUENCE, choices[0].props[0].values, "Lokasjon").map((c) => `${c.set}.${c.name}:${c.n}`).join(" ") || "none",
+  );
+}
+
+/* ------------------------------------------------------------- type name */
+
+/** The type name scheme (`src/engine/type-name.ts`), the type-name check on
+ *  a synthetic model, its report row, lint, schema and the round trips. */
+function typeNameSelftest(record: Record_): void {
+  const parse = (sequence: NamePart[], value: string) => {
+    const p = nameMatcher(sequence).parse(value);
+    return p.ok ? p.texts.join("|") : `off@${p.at}:${p.part}`;
+  };
+  record(
+    "type name: the POFIN scheme reads NS 3457-8 . number; a class not in the list, no period, trailing text are off",
+    "DUZ|.|001 AB|.|12 off@0:0 off@3:1 off@7:3",
+    ["DUZ.001", "AB.12", "123.001", "DUZ001", "DUZ.001x"].map((v) => parse([...POFIN_TYPE_NAME], v)).join(" "),
+  );
+  record("type name: list parts match longest first (DUZ, not D or DU)", "DUZ|7", parse([{ list: "ns3457-8" }, { regex: "\\d+" }], "DUZ7"));
+  record("type name: one regex for the whole name", "VEGG-200 off@0:0", ["VEGG-200", "vegg"].map((v) => parse([{ regex: "[A-Z]+-\\d{3}" }], v)).join(" "));
+  record(
+    "type name: one accepted value list for the whole name",
+    "Yttervegg Innervegg-B off@0:0",
+    ["Yttervegg", "Innervegg-B", "Dekke"].map((v) => parse([{ values: ["Yttervegg", "Innervegg-B", "Innervegg"] }], v)).join(" "),
+  );
+  record(
+    "type name: a hybrid, NS 3451 then _ then accepted values then _ then a regex",
+    "231|_|BET|_|200 off@3:1 off@4:2",
+    ["231_BET_200", "2311BET_200", "231_TRE_200"]
+      .map((v) => parse([{ list: "ns3451" }, { text: "_" }, { values: ["BET", "STÅL"] }, { text: "_" }, { regex: "\\d+" }], v))
+      .join(" "),
+  );
+  record("type name: a part's own groups do not move the parts", "AB|-|x1", parse([{ regex: "(A)(B)" }, { text: "-" }, { regex: "(x)(\\d)" }], "AB-x1"));
+  // The builder's human parts: digits and letters are stored as patterns and
+  // read back as themselves; any other pattern stays a pattern.
+  const shape = (part: NamePart) => {
+    const s = partShape(part);
+    return s.count === undefined ? s.kind : `${s.kind}:${s.count ?? "+"}`;
+  };
+  record(
+    "type name parts: N digits / N letters read back from their patterns, the rest stays a pattern",
+    "digits:+ digits:3 digits:2 digits:1 letters:+ letters:2 letters:3 regex regex ns3457-8 sep text values",
+    [
+      { regex: "\\d+" }, { regex: "\\d{3}" }, { regex: "[0-9]{2}" }, { regex: "\\d" }, { regex: "[A-ZÆØÅ]+" }, { regex: "[A-ZÆØÅ]{2}" },
+      { regex: "[A-Z]{3}" }, { regex: "\\d{2,3}" }, { regex: "[A-Z]+-\\d{3}" }, { list: "ns3457-8" }, { text: "." }, { text: "ab" }, { values: ["A"] },
+    ].map((p) => shape(p as NamePart)).join(" "),
+  );
+  // «Deltegn»: a separator is stored as its text, so it compiles and parses
+  // exactly as that text did; one separator character reads as Deltegn,
+  // anything longer, or not a separator, stays Tekst.
+  record(
+    "type name parts: a separator is one of its set; longer text and other characters stay text",
+    ". - _ / : ␣ + = | text text text text text",
+    [
+      NAME_SEPARATORS.filter((text) => shape({ text }) === "sep").map((text) => (text === " " ? "␣" : text)).join(" "),
+      [{ text: "ab" }, { text: ".." }, { text: "++" }, { text: "" }, { text: "#" }].map(shape).join(" "),
+    ].join(" | "),
+  );
+  record(
+    "type name parts: the POFIN suggestion reads list, Deltegn, digits",
+    "ns3457-8 sep digits:+",
+    POFIN_TYPE_NAME.map(shape).join(" "),
+  );
+  record(
+    "type name parts: a Deltegn compiles to its escaped character and parses as the text part did",
+    "\\. | \\/ | \\+ | DUZ|.|001 off@3:1 | 231|+|7 off@3:1",
+    [
+      partSource({ text: "." }),
+      partSource({ text: "/" }),
+      partSource({ text: "+" }),
+      ["DUZ.001", "DUZ-001"].map((v) => parse([{ list: "ns3457-8" }, { text: "." }, digitsPart(null)], v)).join(" "),
+      ["231+7", "231-7"].map((v) => parse([{ list: "ns3451" }, { text: "+" }, digitsPart(null)], v)).join(" "),
+    ].join(" | "),
+  );
+  record(
+    "type name parts: the builder's digits and letters round-trip and match what they say",
+    "digits:3 letters:2 digits:+ | 001 AB 001 | AB|.|001 off@3:2 off@0:0",
+    [
+      [digitsPart(3), lettersPart(2), digitsPart(null)].map(shape).join(" "),
+      [digitsPart(3), lettersPart(2), POFIN_TYPE_NAME[2]].map(partExample).join(" "),
+      ["AB.001", "AB.01", "ab.001"].map((v) => parse([lettersPart(2), { text: "." }, digitsPart(3)], v)).join(" "),
+    ].join(" | "),
+  );
+
+  // Five walls: three types (one off the scheme, one without a Name), one
+  // untyped.
+  const wall = (guid: string, typeName: string | null, typed = true) => ({
+    guid, entity: "IFCWALL", name: guid, predefined_type: null, object_type: null, tag: null,
+    storey_guid: null, parent_guid: null, type_name: typeName, typed, materials: [],
+    is_external: null, fire_rating: null, load_bearing: null,
+  });
+  const graph: ModelGraph = {
+    schema: "IFC4",
+    products: [wall("w1", "AB.001"), wall("w2", "AB.001"), wall("w3", "Vegg 200"), wall("w4", null), wall("w5", null, false)],
+    contained_in: [], aggregates: [], voids: [], buildings: [], sites: [], spaces: [], storeys: [], psets: [], classifications: [],
+  };
+  const summary: ModelSummary = {
+    schema: "IFC4", length_unit: "MILLIMETRE", unit_scale: 0.001, unit_resolved: true,
+    authoring_app: null, project_name: null, duplicate_step_ids: 0, products: 5,
+  };
+  const nameRule = (sequence: NamePart[] = [...POFIN_TYPE_NAME], id = "type-name"): Rule => ({
+    id, kind: "extended", name: "Typenavn", select: { entity: { group: "physicalElement" } }, check: { type: "type-name", sequence },
+  });
+  const base = { ...SAMPLE_RULESET, rules: [] } as Ruleset;
+  const full: Ruleset = { ...base, rules: [nameRule()] };
+  const result = evaluateRuleset(full, graph, summary, "P_ARK.ifc").results[0];
+  record(
+    "type-name check: per type Name, findings carry the elements behind the type",
+    "fail 3/2 [no-match Vegg 200 w3, empty - w4] met 1 deviating 1 missing 1 hits 2",
+    `${result.state} ${result.applicable}/${result.failed} [${result.findings.map((f) => `${f.code} ${f.value ?? "-"} ${(f.members ?? []).join(",")}`).join(", ")}] ` +
+      `met ${result.coverage?.met} deviating ${result.coverage?.deviating} missing ${result.coverage?.missing} hits ${result.coverage?.sourceHits}`,
+  );
+  const report = reportRows({
+    model: { file: "P_ARK.ifc", schema: "IFC4", sha256: "" },
+    graph: graph as unknown as IfcGraph,
+    summary: summary as unknown as IfcSummary,
+    checks: [],
+    ruleset: full,
+    evaluation: evaluateRuleset(full, graph, summary, "P_ARK.ifc"),
+  }).find((r) => r.mapping === "type-name");
+  record(
+    "type-name report row: per type, IfcTypeObject, read from Name; the requirement shows once set",
+    "type-name fail 3=1+1+1 IfcTypeObject Name | typenavn | none",
+    report
+      ? `${report.mapping} ${report.state} ${report.dekning.grunnlag}=${report.dekning.oppfylt}+${report.dekning.avvik}+${report.dekning.mangler} ` +
+          `${report.dekning.grunnlag_klasse} ${report.dekning.kilder[0]?.navn} | ${requirements([report]).find((r) => r.key === "typenavn")?.key ?? "none"} | ` +
+          `${requirements([]).find((r) => r.key === "typenavn")?.key ?? "none"}`
+      : "no row",
+  );
+  const nameLint = (rules: unknown[]) => lintCodes({ ...base, rules } as unknown as Ruleset);
+  record("type-name lint: the POFIN scheme is clean", "none", lintCodes(full));
+  record(
+    "type-name lint refuses",
+    "type-name-sequence-empty | type-name-list-unknown | type-name-values-empty | type-name-regex-invalid | type-name-text-empty | type-name-part-shape | mapping-duplicate",
+    [
+      nameLint([nameRule([])]),
+      nameLint([nameRule([{ list: "ns9999" } as unknown as NamePart])]),
+      nameLint([nameRule([{ values: [] }])]),
+      nameLint([nameRule([{ regex: "(" }])]),
+      nameLint([nameRule([{ text: "" }])]),
+      nameLint([nameRule([{ text: ".", regex: "x" } as unknown as NamePart])]),
+      nameLint([nameRule(), nameRule(undefined, "type-name-2")]),
+    ].join(" | "),
+  );
+  record("type-name schema: the POFIN scheme validates", "valid", shapeErrors(full).length === 0 ? "valid" : shapeErrors(full).map((e) => `${e.path} ${e.message}`).join(" | "));
+  record(
+    "type-name schema: an unknown list and an empty value list are refused",
+    "rejected rejected",
+    [nameRule([{ list: "ns9999" } as unknown as NamePart]), nameRule([{ values: [] }])]
+      .map((rule) => (shapeErrors({ ...base, rules: [rule] }).length > 0 ? "rejected" : "accepted"))
+      .join(" "),
+  );
+  const hybrid: Ruleset = { ...base, rules: [nameRule([{ list: "ns3451" }, { text: "_" }, { values: ["BET", "STÅL"] }, { regex: "\\d+" }])] };
+  const json = JSON.parse(JSON.stringify(hybrid)) as Ruleset;
+  record("type-name JSON round trip: equal, clean and valid", "equal none valid", `${rulesetDiff(json, hybrid) === null ? "equal" : "differs"} ${lintCodes(json)} ${shapeErrors(json).length === 0 ? "valid" : "invalid"}`);
+  let workbook: string;
+  try {
+    const back = readRulesetXlsx(writeRulesetXlsx(hybrid)).ruleset;
+    workbook = rulesetDiff(back, canonicalRuleset(hybrid)) ?? "equal";
+  } catch (error) {
+    workbook = error instanceof Error ? error.message : String(error);
+  }
+  record("type-name workbook round trip (Andre regler): equal", "equal", workbook);
+}
+
+/* ---------------------------------------------------------------- POFIN */
+
+/** The POFIN template (`src/engine/pofin-ruleset.ts`): what it assigns,
+ *  lint, schema, the round trips, the check on a synthetic model, and the
+ *  template laid on a working copy. */
+function pofinSelftest(record: Record_): void {
+  const pofin = pofinRuleset();
+  record(
+    "POFIN template: the roles and the project layer it assigns",
+    "type-name system-classification component-classification copy-object progress-code | ifc-schema IFC4,IFC4X3",
+    `${pofin.rules.map((r) => ruleRole(r)).join(" ")} | ${Object.keys(pofin.projectLayer ?? {}).join(",")} ${pofin.projectLayer?.["ifc-schema"]?.accepted?.join(",")}`,
+  );
+  const warnings = lintRuleset(pofin).filter((i) => i.severity === "warning").map((i) => i.code).join(",") || "none";
+  record("POFIN template lint: no error; IFC4X3 widens the standard layer", "none schema-accepted-widens", `${lintCodes(pofin)} ${warnings}`);
+  const shape = shapeErrors(pofin);
+  record("POFIN template schema: valid", "valid", shape.length === 0 ? "valid" : shape.map((e) => `${e.path} ${e.message}`).join(" | "));
+  const json = JSON.parse(JSON.stringify(pofin)) as Ruleset;
+  record("POFIN template JSON round trip: equal", "equal", rulesetDiff(json, pofin) ?? "equal");
+  let workbook: string;
+  try {
+    workbook = rulesetDiff(readRulesetXlsx(writeRulesetXlsx(pofin)).ruleset, canonicalRuleset(pofin)) ?? "equal";
+  } catch (error) {
+    workbook = error instanceof Error ? error.message : String(error);
+  }
+  // MMI-koder with no row reads back as `codes: []`: the format-only MMI (the
+  // walk's own default too) survives the workbook.
+  record("POFIN template workbook round trip (the .xlsx download gate): equal", "equal", workbook);
+  const mmi = readRulesetXlsx(writeRulesetXlsx(pofin)).ruleset.rules.find((r) => ruleRole(r) === "progress-code");
+  record(
+    "POFIN template workbook: the format-only MMI reads back as codes [] and its extract",
+    `[] ${String.raw`^(\d{3})$`}`,
+    mmi?.kind === "extended" && mmi.check.type === "code-lookup" ? `${JSON.stringify(mmi.check.codes)} ${mmi.check.extract}` : "absent",
+  );
+  const coded: Ruleset = {
+    ...pofin,
+    rules: pofin.rules.map((r) =>
+      r.kind === "extended" && r.check.type === "code-lookup" && r.mapping === "progress-code"
+        ? { ...r, check: { ...r.check, codes: [{ code: "400", name: "Arbeidsgrunnlag" }] } }
+        : r,
+    ),
+  };
+  let codedBook: string;
+  try {
+    codedBook = rulesetDiff(readRulesetXlsx(writeRulesetXlsx(coded)).ruleset, canonicalRuleset(coded)) ?? "equal";
+  } catch (error) {
+    codedBook = error instanceof Error ? error.message : String(error);
+  }
+  record("POFIN template workbook round trip, with an MMI code listed: equal", "equal", codedBook);
+
+  // Four walls: w1 all POFIN values right, w2 an MMI off the three-digit
+  // form, w3 a type name off the scheme and no NONS_Reference values, w4
+  // owned by RIV (a copy, out of every other rule) and wrong everywhere else.
+  const wall = (guid: string, typeName: string) => ({
+    guid, entity: "IFCWALL", name: guid, predefined_type: null, object_type: null, tag: null,
+    storey_guid: null, parent_guid: null, type_name: typeName, typed: true, materials: [],
+    is_external: null, fire_rating: null, load_bearing: null,
+  });
+  const prop = (guid: string, set: string, name: string, value: string) => ({ guid, pset_name: set, prop_name: name, value });
+  const graph: ModelGraph = {
+    schema: "IFC4",
+    products: [wall("w1", "DUZ.001"), wall("w2", "DUZ.001"), wall("w3", "Vegg 200"), wall("w4", "x")],
+    contained_in: [], aggregates: [], voids: [], buildings: [], sites: [], spaces: [], storeys: [], classifications: [],
+    psets: [
+      prop("w1", "NONS_Reference", "RefPriSysOcc", "2341.001"),
+      prop("w1", "NONS_Reference", "RefCompOcc", "DUZ007"),
+      prop("w1", "NONS_Process", "ProcessStatus", "400"),
+      prop("w2", "NONS_Reference", "RefPriSysOcc", "2341.001"),
+      prop("w2", "NONS_Reference", "RefCompOcc", "DUZ008"),
+      prop("w2", "NONS_Process", "ProcessStatus", "40"),
+      prop("w3", "NONS_Process", "ProcessStatus", "300"),
+      prop("w4", "NONS_Process", "DuplicateOwnedBy", "RIV"),
+      prop("w4", "NONS_Reference", "RefPriSysOcc", "x"),
+      prop("w4", "NONS_Reference", "RefCompOcc", "x"),
+      prop("w4", "NONS_Process", "ProcessStatus", "x"),
+    ],
+  };
+  const summary: ModelSummary = {
+    schema: "IFC4", length_unit: "MILLIMETRE", unit_scale: 0.001, unit_resolved: true,
+    authoring_app: null, project_name: null, duplicate_step_ids: 0, products: 4,
+  };
+  let evaluated: string;
+  try {
+    evaluated = evaluateRuleset(pofin, graph, summary, "P_ARK.ifc")
+      .results.map((r) => `${r.ruleId}:${r.state}:${r.failed}`)
+      .join(" ");
+  } catch (error) {
+    evaluated = `threw ${error instanceof Error ? error.message : String(error)}`;
+  }
+  record(
+    "POFIN template on a synthetic model: the copy is out, the rest read as POFIN states",
+    "type-name:fail:1 system-classification:fail:1 component-classification:fail:1 copy-object:pass:0 progress-code:fail:1",
+    evaluated,
+  );
+  const schemaState = (schema: string) =>
+    reportRows({
+      model: { file: "P_ARK.ifc", schema, sha256: "" },
+      graph: { ...graph, schema } as unknown as IfcGraph,
+      summary: { ...summary, schema } as unknown as IfcSummary,
+      checks: [],
+      ruleset: pofin,
+      evaluation: evaluateRuleset(pofin, graph, summary, "P_ARK.ifc"),
+    }).find((r) => r.id === "ifc-schema")?.state ?? "absent";
+  record("POFIN template: IFC4 and IFC4X3 pass the schema row, IFC2X3 does not", "pass pass warn", ["IFC4", "IFC4X3_ADD2", "IFC2X3"].map(schemaState).join(" "));
+
+  // On a working copy: the same roles replaced, everything else kept.
+  const loaded: Ruleset = {
+    ...SAMPLE_RULESET,
+    name: "Prosjekt",
+    storeys: { plane: "OKFG", tolerance: { aboveMm: 0, belowMm: 0 }, nameWindowMm: null, nearMm: 0, levels: [{ name: "01", elevation: 0 }] },
+    rules: [
+      SAMPLE_RULESET.rules[0],
+      {
+        id: "system-classification", kind: "extended", mapping: "system-classification", name: "Systemkode",
+        select: { entity: { group: "physicalElement" } },
+        check: { type: "code-lookup", list: "ns3451", target: "occurrence", source: { property: { propertySet: "KNM_Project", name: "RefClass_NS3451" } }, extract: "^(.+)$" },
+      },
+    ],
+  };
+  const merged = withPofin(loaded);
+  const system = roleRule(merged, "system-classification");
+  record(
+    "POFIN on a working copy: the name, storeys and other rules stay; a rule of a POFIN role is replaced",
+    `Prosjekt 1 ${SAMPLE_RULESET.rules[0].id} NONS_Reference.RefPriSysOcc 6 none`,
+    `${merged.name} ${merged.storeys?.levels.length} ${merged.rules[0].id} ` +
+      `${system?.check.type === "code-lookup" && "property" in system.check.source ? `${system.check.source.property.propertySet}.${system.check.source.property.name}` : "-"} ` +
+      `${merged.rules.length} ${lintCodes(merged)}`,
+  );
+  record("POFIN on a blank working copy: named POFIN", "POFIN", withPofin({ formatVersion: 2, name: "", ifcVersions: ["IFC4"], rules: [] }).name);
 }
 
 /* ------------------------------------------------------------------ xlsx */
@@ -3377,6 +4696,11 @@ function mottakskontrollSelftest(record: Record_): void {
     String(html.split(`<span class="kord">${SENTINEL}</span>`).length - 1),
   );
   record("mottakskontroll: no mojibake in either report", "clean", /Ã|â€|Â/.test(html + prosjekt) ? "mojibake" : "clean");
+  record(
+    "mottakskontroll: mengdetype is not reported, the open rulings are",
+    "absent present",
+    `${/mengdetype/i.test(html + prosjekt) ? "present" : "absent"} ${html.includes("Dør og vindu") ? "present" : "absent"}`,
+  );
 }
 
 /** Private fixtures: `tests/fixtures/private/*.json` and `*.xlsx`, never
@@ -3895,6 +5219,112 @@ function configSelftest(record: Record_): void {
       "owner-name-empty",
       lintCodes(ruleset({ disciplines: [{ code: "A" }], models: [{ label: "A1", discipline: "A", ownerNames: ["CUT"] }, { label: "A2", discipline: "A", ownerNames: [" cut", " "] }] })),
     );
+  }
+
+  // The setup's ignore list (edkjo 2026-10-06: "Fase isn't a requirement in
+  // this model … per project, not per model"): the exempt path, on every
+  // model, with its own reason; the requirement's config kept.
+  {
+    const sys = {
+      id: "systemkode",
+      kind: "extended",
+      mapping: "system-classification",
+      name: "Systemkode",
+      check: { type: "code-lookup", list: "ns3451", source: { attribute: "Name" }, extract: "^(.+)$" },
+    };
+    const ids = {
+      id: "brann",
+      kind: "ids",
+      name: "Brann",
+      applicability: { entity: { group: "physicalElement" } },
+      requirements: { property: [{ propertySet: "Pset_WallCommon", baseName: "FireRating", cardinality: "required" }] },
+    };
+    const setup = (ignore?: string[]) =>
+      ruleset({
+        disciplines: [{ code: "RIE" }],
+        models: [{ label: "X_RIE", discipline: "RIE" }, { label: "X_RIE_Utsparinger", discipline: "RIE", exempt: ["phase"] }],
+        rules: [sys, ids],
+        ...(ignore ? { ignore } : {}),
+      });
+    const g = base({ products: [product("a")] });
+    const rowsOf = (rs: Ruleset, file: string) => {
+      const evaluation = evaluateRuleset(rs, g as unknown as ModelGraph, summary as unknown as ModelSummary, file);
+      const checks = exemptChecks(runFundamentals(g, summary), rs, file);
+      return reportRows({ model: { file, schema: "IFC4", sha256: "" }, graph: g, summary, checks, ruleset: rs, evaluation });
+    };
+    const read = (rs: Ruleset, file: string, id: string) => {
+      const row = rowsOf(rs, file).find((r) => r.id === id || r.mapping === id);
+      return row ? `${row.state}${row.state === "not_applicable" ? `(${row.grunn})` : ""}` : "absent";
+    };
+    const files = ["X_RIE.ifc", "X_RIE_Utsparinger.ifc", "Other.ifc"];
+    const ignored = setup(["phase", "system-classification", "brann", "element-named"]);
+    record(
+      "ignore: an ignored phase is not_applicable on every model, with its reason (over the model's own exemption)",
+      files.map(() => "not_applicable(ignored in the setup (ignore))").join(" "),
+      files.map((f) => read(ignored, f, "phase")).join(" "),
+    );
+    record(
+      "ignore: an ignored mapping role (Systemkode), IDS rule and fundamental are not_applicable",
+      "not_applicable(ignored in the setup (ignore)) not_applicable(ignored in the setup (ignore)) not_applicable(ignored in the setup (ignore))",
+      ["system-classification", "brann", "element-named"].map((id) => read(ignored, "X_RIE.ifc", id)).join(" "),
+    );
+    record(
+      "ignore: un-ignored, every verdict comes back as it was",
+      ["phase", "system-classification", "brann", "element-named"].map((id) => read(setup(), "X_RIE.ifc", id)).join(" "),
+      ["phase", "system-classification", "brann", "element-named"].map((id) => read(setup([]), "X_RIE.ifc", id)).join(" "),
+    );
+    record(
+      "ignore: un-ignored, the model's own exemption still holds",
+      "not_applicable(does not apply to model X_RIE_Utsparinger (models[].exempt))",
+      read(setup(), "X_RIE_Utsparinger.ifc", "phase"),
+    );
+    record(
+      "ignore: an ignored rule's result says ignored, not exempt",
+      "ignored ignored",
+      evaluateRuleset(ignored, g as unknown as ModelGraph, summary as unknown as ModelSummary, "X_RIE.ifc")
+        .results.map((r) => r.detail)
+        .join(" "),
+    );
+    const noHome = ruleset({ ignore: ["progress-code"] });
+    record(
+      "ignore: a role with no IFC home and no mapping, ignored, is not_applicable rather than not_configured",
+      "not_applicable not_configured",
+      `${rowsOf(noHome, "m.ifc").find((r) => r.mapping === "progress-code")?.state} ${rowsOf(noHome, "m.ifc").find((r) => r.mapping === "copy-object")?.state}`,
+    );
+    record(
+      "ignore: lint warns on an id that names nothing, refuses a duplicate, accepts the rest",
+      "warning:ignore-unknown error:ignore-duplicate",
+      lintRuleset(setup(["phase", "nope", "phase"]))
+        .filter((i) => i.code.startsWith("ignore"))
+        .map((i) => `${i.severity}:${i.code}`)
+        .join(" "),
+    );
+    record(
+      "ignore: the IDS export leaves an ignored rule out, with its reason",
+      "brann:ignored:ignored in the setup (ignore) | included:",
+      (() => {
+        const { included, excluded } = partitionRules(ignored);
+        return `${excluded.filter((e) => e.ruleId === "brann").map((e) => `${e.ruleId}:${e.code}:${e.reason}`).join(",")} | included:${included.map((r) => r.id).join(",")}`;
+      })(),
+    );
+    const json = JSON.parse(JSON.stringify(ignored)) as Ruleset;
+    record(
+      "ignore: JSON round trip equal, and valid against the JSON Schema",
+      "equal valid",
+      `${rulesetDiff(json, ignored) === null ? "equal" : "differs"} ${shapeErrors(json).length === 0 ? "valid" : shapeErrors(json).map((e) => `${e.path} ${e.message}`).join(" | ")}`,
+    );
+    record(
+      "ignore: the JSON Schema refuses a duplicate and an empty list",
+      "invalid invalid",
+      [setup(["phase", "phase"]), setup([])].map((rs) => (shapeErrors(rs).length > 0 ? "invalid" : "valid")).join(" "),
+    );
+    let book: string;
+    try {
+      book = rulesetDiff(readRulesetXlsx(writeRulesetXlsx(ignored)).ruleset, canonicalRuleset(ignored)) ?? "equal";
+    } catch (error) {
+      book = error instanceof Error ? error.message : String(error);
+    }
+    record("ignore: workbook round trip equal (Prosjekt, Ignorert)", "equal", book);
   }
 }
 

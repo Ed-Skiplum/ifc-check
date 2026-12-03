@@ -263,6 +263,7 @@ const STRINGS = {
   "col.triangles": { nb: "Trekanter", en: "Triangles" },
   "col.materials": { nb: "Materialer", en: "Materials" },
   "col.properties": { nb: "Egenskaper", en: "Properties" },
+  "col.leadUnit": { nb: "Ledeenhet", en: "Lead unit" },
   "type.untyped": { nb: "Uten type", en: "Untyped" },
   // The Typer instance mode, labels verbatim from the G55 QTO-LCA type viewer
   // (`10027…/G55_QTO-LCA/02_arbeid/verify_app.html`, 2026-06-17).
@@ -333,10 +334,29 @@ const STRINGS = {
   "mapping.component-classification": { nb: "Komponentklasse", en: "Component class" },
   "mapping.progress-code": { nb: "Prosesstatuskode (MMI)", en: "Process status code (MMI)" },
   "mapping.copy-object": { nb: "Duplikat objekt", en: "Duplicate object" },
+  // TFM (tverrfaglig merkesystem): the step and its builder.
+  // The part names (Lokasjon, Løpenummer, ...) are tfm-check's, terms of
+  // art the same in both languages, and are not strings of this table.
+  "mapping.tfm": { nb: "TFM", en: "TFM" },
+  "tfm.shapeOnly": { nb: "Kun format", en: "Shape only" },
+  "tfm.text": { nb: "Tekst", en: "Text" },
+  "tfm.separator": { nb: "Deltegn", en: "Separator" },
+  "tfm.digits": { nb: "Siffer", en: "Digits" },
+  // What the walk's rules select and count over: the rule builder's own
+  // term for the group (`group.physicalElement`), so the walk's denominators
+  // say what they count (2026-10-05).
+  "walk.selected": { nb: "Fysiske elementer", en: "Physical elements" },
+  // The type name builder's letters part (2026-10-05), beside «Siffer».
+  "tfm.letters": { nb: "Bokstaver", en: "Letters" },
+  "tfm.none": { nb: "Ingen", en: "None" },
   "field.enabled": { nb: "Aktiv", en: "Enabled" },
   "action.enable": { nb: "Aktiver", en: "Enable" },
   "action.cancel": { nb: "Avbryt", en: "Cancel" },
+  "reset.ask": { nb: "Vil du lagre regelsettet som en fil til neste gang?", en: "Save the ruleset as a file for next time?" },
+  "action.yes": { nb: "Ja", en: "Yes" },
+  "action.no": { nb: "Nei", en: "No" },
   "field.list": { nb: "Kodeliste", en: "Code list" },
+  "field.minLevel": { nb: "Nivå", en: "Level" },
   "field.target": { nb: "Gjelder", en: "Applies to" },
   "field.target.occurrence": { nb: "Forekomster", en: "Occurrences" },
   "field.target.type": { nb: "Typer", en: "Types" },
@@ -356,10 +376,19 @@ const STRINGS = {
   "field.phase": { nb: "Fase", en: "Phase" },
   "setup.storeys": { nb: "Etasjeoppsett", en: "Storey setup" },
   // The project-layer steps: Fase and Materiale / Produkt are the board's
-  // Standardkrav names (req.*); the QTO step configures `mengdetype`.
-  "setup.qto": { nb: "Mengdetype", en: "Quantity type" },
+  // Standardkrav names (req.*).
   "setup.standard": { nb: "Standard", en: "Standard" },
+  // A mapping step's three cards (2026-10-05): the standard, the model's
+  // best candidate, a property picked by hand.
+  "setup.foundInModel": { nb: "Funnet i modellen", en: "Found in model" },
+  "setup.chooseSelf": { nb: "Velg selv", en: "Choose yourself" },
   "setup.viaMmi": { nb: "Via MMI", en: "Via MMI" },
+  // The walk (2026-10-05): the door every config control sits behind, the
+  // way on without an answer, a step with no candidate, and the end.
+  "setup.advanced": { nb: "Avansert", en: "Advanced" },
+  "action.skip": { nb: "Hopp over", en: "Skip" },
+  "setup.noMatch": { nb: "Ingen treff", en: "No matches" },
+  "setup.summary": { nb: "Oppsummering", en: "Summary" },
   "field.product": { nb: "Produkt", en: "Product" },
   "field.material": { nb: "Materiale", en: "Material" },
   "field.storeyName": { nb: "Navn", en: "Name" },
@@ -383,7 +412,14 @@ const STRINGS = {
   "action.addRow": { nb: "Legg til", en: "Add" },
   "action.downloadTemplate": { nb: "Last ned mal", en: "Download template" },
   "action.saveSetup": { nb: "Lagre oppsett", en: "Save setup" },
-  "action.guideMe": { nb: "Veiled meg", en: "Guide me through" },
+  "action.signIn": { nb: "Logg inn", en: "Sign in" },
+  "action.signOut": { nb: "Logg ut", en: "Sign out" },
+  // The choice the walk starts on (2026-10-05): the POFIN template or a
+  // project's own answers, and the two ways on from the template.
+  "setup.pofin": { nb: "POFIN", en: "POFIN" },
+  "setup.custom": { nb: "Egendefinert", en: "Custom" },
+  "action.review": { nb: "Gjennomgå", en: "Review" },
+  "action.acceptSetup": { nb: "Aksepter oppsett", en: "Accept setup" },
   "action.previous": { nb: "Forrige", en: "Previous" },
   "action.next": { nb: "Neste", en: "Next" },
   "field.notInModel": { nb: "Egenskapen er ikke med", en: "Not in the model" },
@@ -393,6 +429,33 @@ const STRINGS = {
   "action.apply": { nb: "Bruk", en: "Apply" },
   "action.addAll": { nb: "Legg til alle", en: "Add all" },
   "action.upload": { nb: "Last opp", en: "Upload" },
+
+  /* --------------------------------------------------------- oppsett v2 */
+  "oppsett.add": { nb: "Legg til krav", en: "Add requirement" },
+  "action.save": { nb: "Lagre", en: "Save" },
+  "action.delete": { nb: "Slett", en: "Delete" },
+  "oppsett.source": { nb: "Kilde", en: "Source" },
+  "oppsett.inModel": { nb: "I modellen", en: "In the model" },
+  "oppsett.fromModel": { nb: "Fra modellen", en: "From the model" },
+  "oppsett.suggestion": { nb: "Forslag", en: "Suggestion" },
+  "oppsett.usedBy": { nb: "Brukt av", en: "Used by" },
+  "oppsett.notInModel": { nb: "Ikke i modellen", en: "Not in the model" },
+  "oppsett.noSource": { nb: "Ingen kilde", en: "No source" },
+  "oppsett.ignore": { nb: "Ignorer", en: "Ignore" },
+  "oppsett.ignored": { nb: "Ignorert", en: "Ignored" },
+  "oppsett.keepIds": { nb: "Behold IDS", en: "Keep IDS" },
+  "oppsett.keepCurrent": { nb: "Behold nåværende", en: "Keep current" },
+  "oppsett.current": { nb: "Nåværende", en: "Current" },
+  "oppsett.anyValue": { nb: "Utfylt", en: "Any value" },
+  "oppsett.level2": { nb: "Nivå 2", en: "Level 2" },
+  "oppsett.level3": { nb: "Nivå 3+", en: "Level 3+" },
+  "phase.status": { nb: "Status", en: "Status" },
+  "phase.mmi": { nb: "MMI", en: "MMI" },
+  "phase.add": { nb: "Legg til fase", en: "Add phase" },
+  "oppsett.drop": { nb: "Slipp IFC og IDS", en: "Drop IFC and IDS" },
+  "accept.ifcIds": { nb: "IFC · IFCZIP · IDS", en: "IFC · IFCZIP · IDS" },
+  "oppsett.search": { nb: "Søk", en: "Search" },
+  "oppsett.unreadable": { nb: "Ikke lest", en: "Not read" },
 
   /* ------------------------------------- lint, at the field on Oppsett */
   // Keyed `lint.<issue code>` (src/ids/lint.ts). A code with no entry shows
@@ -494,6 +557,7 @@ const STRINGS = {
   "req.kopiobjekt": { nb: "Kopiobjekt", en: "Reference object" },
   "req.mmi": { nb: "MMI", en: "MMI" },
   "req.fase": { nb: "Fase", en: "Phase" },
+  "req.tfm": { nb: "TFM", en: "TFM" },
   "req.dekning": { nb: "Dekning", en: "Coverage" },
   "req.fordeling": { nb: "Fordeling", en: "Distribution" },
   "req.fra": { nb: "fra", en: "from" },

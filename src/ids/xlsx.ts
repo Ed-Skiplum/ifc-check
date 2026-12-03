@@ -168,6 +168,7 @@ const PROJECT_COLS: Col[] = [
   { field: "name", label: "field.name", kind: "text", example: "EKS", required: true },
   { field: "description", label: "field.description", kind: "text", example: "BEP 2.0" },
   { field: "ifcVersions", label: "field.ifcVersions", kind: "list", allowed: IFC_VERSIONS, example: "IFC2X3, IFC4", required: true },
+  { field: "ignore", label: "oppsett.ignored", kind: "list", example: "phase" },
   { field: "info.title", label: "field.info.title", kind: "text" },
   { field: "info.version", label: "field.info.version", kind: "text", example: "1.0" },
   { field: "info.description", label: "field.info.description", kind: "text" },
@@ -244,6 +245,7 @@ const CLASSIFICATION_SHEET: RuleSheet = {
     ...ruleHead({ id: "component-classification", name: "Komponentklasse" }),
     { field: "rules[].check.list", label: "field.list", kind: "text", allowed: CODE_LIST_IDS, example: "ns3457-8", required: true },
     { field: "rules[].check.target", label: "field.target", kind: "text", allowed: ["occurrence", "type"], example: "type" },
+    { field: "rules[].check.minLevel", label: "field.minLevel", kind: "number", example: "3" },
     ...sourceCols("rules[].check.source", "attribute"),
     { field: "rules[].check.extract", label: "field.extract", kind: "text", example: "^([A-Z]{2,3})-\\d{2}$", required: true },
     ...RULE_TAIL,
@@ -401,10 +403,10 @@ const RULE_KEY_ORDER = [
   "id", "kind", "mapping", "name", "description", "reference", "instructions", "enabled",
   "ifcVersions", "identifier", "select", "applicability", "requirements", "check",
 ];
-const CHECK_KEY_ORDER = ["type", "list", "codes", "target", "source", "extract", "copy", "own"];
+const CHECK_KEY_ORDER = ["type", "list", "codes", "target", "source", "extract", "minLevel", "copy", "own"];
 const RULESET_KEY_ORDER = [
   "$schema", "formatVersion", "name", "description", "ifcVersions", "info", "storeys",
-  "disciplines", "models", "projectLayer", "rules",
+  "disciplines", "models", "projectLayer", "ignore", "rules",
 ];
 
 /* --------------------------------------------------------- the cell codec */
@@ -1012,6 +1014,7 @@ function readmeSheet(): SheetData {
     ["Accepted and recommended IFC schema", "Standardkrav", "Krav ifc-schema, Godtatte, Anbefalte"],
     ["Where phase, mengdetype, product or material is read", "Kilder", "Krav, Kildetype"],
     ["Model file: discipline, report group, no report, exemptions", "Modeller, Fag", "Modell, Fagkode, Gruppe, Gjelder ikke; Rapport"],
+    ["Requirement that does not apply to the project", "Prosjekt", "Ignorert (requirement ids, as Gjelder ikke)"],
     ["Every element typed, unique attribute, type used N times, header or unit fact", "Andre regler", "one JSON rule per row (docs: AGENTS.md Rulesets)"],
   ];
   for (const r of map) rows.push(r);
@@ -1357,9 +1360,10 @@ function sheetsToRuleset(sheets: { name: string; rows: Cell[][] }[]): XlsxRulese
           locations.set(`rules[${i}].check.codes[${j}]`, r.ref);
           return orderKeys(decodeItem(r, CODE_COLS, "rules[].check.codes[]", problems, `rules[${i}].check.codes[${j}]`, locations), ["code", "name", "phase"]);
         });
+        // MMI-koder with no row is `codes: []`, a format-only MMI (the Uttrekk
+        // decides). The sheet has no list column, so codes are never absent.
         if (codeRows.length) locations.set(`rules[${i}].check.codes`, codeRows[0].ref);
         else locations.set(`rules[${i}].check.codes`, row.ref);
-        if (codeRows.length === 0) delete check.codes;
         rules[i].check = orderKeys(check, CHECK_KEY_ORDER);
       }
     }

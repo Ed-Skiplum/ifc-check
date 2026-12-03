@@ -30,7 +30,7 @@ import { elementMaterialNames, physicalProducts, verdictOf } from "./fundamental
 import { standardLayerRows } from "./standard-layer.ts";
 import { resolveStoreyRules } from "./storey-config.ts";
 import type { CheckResult, Finding, IfcGraph, IfcSummary } from "./types";
-import { exemptReason, type ModelResult, type RuleResult, type ValueCount, type Finding as RuleFinding } from "../ids/evaluate.ts";
+import { notApplicable, type ModelResult, type RuleResult, type ValueCount, type Finding as RuleFinding } from "../ids/evaluate.ts";
 import { modelFact, modelLabel, roleRule, ruleRole, storeyPolicy } from "../ids/models.ts";
 import type { CodeSource, MappingRole, Rule, Ruleset, Selector, StoreyPlane } from "../ids/types.ts";
 
@@ -135,6 +135,13 @@ export interface ReportRow {
    *  `n` is null for a ruling with no class, which cannot be told apart per
    *  object. */
   aapne?: { tittel: string; klasser: string[]; n: number | null }[];
+  /** On the `tfm` row only: per part of the sequence, in order, what its
+   *  segment was compared against (`kilde`: a mapping role, `storeys` or
+   *  `Lokasjon`; null when none) and, over the elements whose string
+   *  parsed, how many agree, disagree and had no value to compare.
+   *  `kun_form` names why a part is checked for shape only (`no-binding`,
+   *  `unbound`, `not-exposed`, `not-comparable`); its counts are then 0. */
+  deler?: { del: string; kilde: string | null; kun_form: string | null; samsvar: number; avvik: number; uten_verdi: number }[];
   dekning: ReportCoverage;
   /** null = the engine does not produce a distribution for this requirement. */
   fordeling: ReportValue[] | null;
@@ -683,7 +690,7 @@ function ruleRow(rule: Rule, result: RuleResult, model: ReportModel, excludedAny
     klasse =
       check.type === "model-metadata"
         ? null
-        : check.type === "code-lookup" && check.target === "type"
+        : (check.type === "code-lookup" && check.target === "type") || check.type === "type-name"
           ? "IfcTypeObject"
           : selectorClass(rule.select);
     if (check.type === "code-lookup") {
@@ -695,11 +702,13 @@ function ruleRow(rule: Rule, result: RuleResult, model: ReportModel, excludedAny
         row.godtatte = check.codes.map((c) => c.code);
         row.koder = check.codes.map((c) => ({ kode: c.code, navn: c.name, ...(c.phase ? { fase: c.phase } : {}) }));
       }
-    } else if (check.type === "copy-object") {
+    } else if (check.type === "copy-object" || check.type === "tfm") {
       const s = sourceOf(check.source);
       kilder = [{ ...s, n: cov ? cov.sourceHits : null, foretrukket: true }];
     } else if (check.type === "element-typed") {
       kilder = [source("IfcRelDefinesByType", cov ? cov.sourceHits : null)];
+    } else if (check.type === "type-name") {
+      kilder = [{ ...source("Name", cov ? cov.sourceHits : null), foretrukket: true }];
     } else if (check.type === "type-usage-count") {
       kilder = [source("IfcRelDefinesByType", null)];
     } else if (check.type === "unique-attribute") {
@@ -731,6 +740,16 @@ function ruleRow(rule: Rule, result: RuleResult, model: ReportModel, excludedAny
   if (result.values) {
     row.fordeling = result.values.map((v) => ({ verdi: v.value, n: v.n, flagg: FLAG_OF[v.state] }));
   }
+  if (result.tfm) {
+    row.deler = result.tfm.map((p) => ({
+      del: p.part,
+      kilde: p.binding,
+      kun_form: p.shapeOnly ?? null,
+      samsvar: p.agree,
+      avvik: p.disagree,
+      uten_verdi: p.unknown,
+    }));
+  }
   return row;
 }
 
@@ -753,23 +772,23 @@ export function reportRows(input: ReportInput): ReportRow[] {
   const excludedList = input.evaluation?.excludedGuids;
   const excluded = excludedList && excludedList.length ? new Set(excludedList) : undefined;
   const rows = input.checks.map((check) => fundamentalRow(check, input, model, excluded));
-  // The standard layer's rows for a requirement this model is exempt from are
-  // not_applicable with the reason, as its checks and rules are.
-  const exempt = new Set(modelFact(input.ruleset, input.model.file)?.exempt ?? []);
+  // The standard layer's rows for a requirement this model is exempt from, or
+  // the setup ignores, are not_applicable with the reason, as its checks and
+  // rules are.
+  const off = notApplicable(input.ruleset, input.model.file);
+  const offRow = (id: string, mapping: MappingRole | undefined, grunn: string): ReportRow => ({
+    model,
+    id,
+    ...(mapping ? { mapping } : {}),
+    state: "not_applicable",
+    grunn,
+    dekning: { ...NULL_COVERAGE, kilder: [] },
+    fordeling: null,
+    funn: [],
+  });
   for (const row of standardLayerRows({ model, graph: input.graph, excluded, ruleset: input.ruleset })) {
-    rows.push(
-      exempt.has(row.id)
-        ? {
-            model,
-            id: row.id,
-            state: "not_applicable",
-            grunn: exemptReason(model.label),
-            dekning: { ...NULL_COVERAGE, kilder: [] },
-            fordeling: null,
-            funn: [],
-          }
-        : row,
-    );
+    const reason = off.get(row.id);
+    rows.push(reason !== undefined ? offRow(row.id, undefined, reason) : row);
   }
 
   const rules = input.ruleset?.rules ?? [];
@@ -780,6 +799,11 @@ export function reportRows(input: ReportInput): ReportRow[] {
 
   for (const role of NO_IFC_HOME) {
     if (roleRule(input.ruleset, role)) continue;
+    const reason = off.get(role);
+    if (reason !== undefined) {
+      rows.push(offRow(role, role, reason));
+      continue;
+    }
     rows.push({
       model,
       id: role,

@@ -29,16 +29,23 @@ export function modelFact(ruleset: Ruleset | null | undefined, fileName: string)
   return ruleset?.models?.find((m) => m.label === label) ?? null;
 }
 
+/** The reason a requirement the setup ignores (`Ruleset.ignore`) carries:
+ *  in a rule result, a check, a report row and the IDS export's exclusions. */
+export const IGNORED_REASON = "ignored in the setup (ignore)";
+
 /** The copy-object comparison key: case and whitespace do not count. */
 export function ownerKey(value: string): string {
   return value.replace(/\s+/g, "").toLocaleLowerCase("nb");
 }
 
 /** The role a rule plays, or null. A code-lookup rule's role is its
- *  `mapping`; a copy-object check is the `copy-object` role. */
+ *  `mapping`; a copy-object check is the `copy-object` role, a tfm check
+ *  the `tfm` role. */
 export function ruleRole(rule: Rule): MappingRole | null {
   if (rule.kind !== "extended") return null;
   if (rule.check?.type === "copy-object") return "copy-object";
+  if (rule.check?.type === "tfm") return "tfm";
+  if (rule.check?.type === "type-name") return "type-name";
   return rule.mapping ?? null;
 }
 

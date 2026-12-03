@@ -8,11 +8,13 @@ import type { ReportRow, ReportSource, ReportState, ReportValue } from "../../en
 import type { Applicability, Cardinality, EntityFacet, IdsValue, Requirements, Ruleset } from "../../ids/types.ts";
 import { roleRule } from "../../ids/models.ts";
 import { CODE_LISTS } from "../../codelists/index.ts";
+import { NS3451_LEVELS, type Ns3451Level } from "../setup/candidates";
 import type { Verdict } from "../../engine/types";
 import type { Focus } from "../trace";
+import { ruleCounts } from "../trace";
 import type { Lang, StringKey } from "../i18n";
 import type { ModelEntry } from "../useModels";
-import { requirements, type Requirement } from "../requirements";
+import { requirements, shownSources, type Requirement } from "../requirements";
 import { t, locale } from "../i18n";
 import { formatCount } from "../format";
 import { VERDICT_GLYPH } from "../state-visuals";
@@ -60,7 +62,10 @@ export function figures(req: Requirement, lang: Lang): { figure: string; of: str
     return { figure: d.avvik === null ? "—" : formatCount(d.avvik, lang), of: "", label: "req.duplikater" };
   }
   if (d.grunnlag === null) return { figure: "—", of: "" };
-  const present = d.mangler !== null ? d.grunnlag - d.mangler : d.oppfylt;
+  // Etasjedefinisjon: every storey is present (mangler is always 0), so
+  // presence reads 100 % whatever the verdict; the verdict is about the
+  // storeys that match the floor config, `oppfylt`, and so is the figure.
+  const present = req.key === "etasjedefinisjon" ? d.oppfylt : d.mangler !== null ? d.grunnlag - d.mangler : d.oppfylt;
   const of =
     `${present === null ? "—" : formatCount(present, lang)} ${t("req.av", lang)} ${formatCount(d.grunnlag, lang)}` +
     (d.grunnlag_klasse ? ` ${d.grunnlag_klasse}` : "");
@@ -233,13 +238,15 @@ export function barLook(bars: readonly Bar[]): (bar: Bar) => BarLook {
  * states, in its own terms, never prose. */
 
 /** What a Standardkrav requirement reads and judges against: the sources
- *  the report row read (`dekning.kilder`), the code list (a bundled list's
+ *  the report row read (`shownSources`), the code list (a bundled list's
  *  label, or the project's own codes), the Uttrekk, and the values a row
  *  without a code list accepts (`godtatte`) or, on Kopiobjekt, the values
  *  that mark a copy. */
 export interface StdAsk {
   sources: ReportSource[];
   list: string | null;
+  /** NS 3451: the rule's least level (`minLevel`), null when unset. */
+  minLevel: Ns3451Level | null;
   extract: string | null;
   values: { label: StringKey; values: string[] } | null;
 }
@@ -250,26 +257,38 @@ export function stdAsk(req: Requirement, ruleset: Ruleset | null): StdAsk | null
   const rule = row.mapping ? roleRule(ruleset, row.mapping) : null;
   const check = rule?.check;
   let list: string | null = null;
+  let minLevel: Ns3451Level | null = null;
   let extract: string | null = null;
   let values: StdAsk["values"] = null;
   if (check?.type === "code-lookup") {
     extract = check.extract;
     if (check.list !== undefined) list = CODE_LISTS[check.list]?.meta.label ?? check.list;
+    if (check.list === "ns3451" && (NS3451_LEVELS as readonly number[]).includes(check.minLevel ?? 0)) minLevel = check.minLevel as Ns3451Level;
     else if (check.codes?.length) list = check.codes.map((c) => c.code).join(" · ");
   } else if (check?.type === "copy-object") {
     values = { label: "field.copy", values: check.copy };
   } else if (row.godtatte?.length) {
     values = { label: "field.accepted", values: row.godtatte };
   }
-  return { sources: row.dekning.kilder, list, extract, values };
+  return { sources: shownSources(row), list, minLevel, extract, values };
 }
 
-/** A Standardkrav row's result counts: Aktuelle the objects judged
- *  (`grunnlag`), Bestått `oppfylt`, Avvik `avvik` + `mangler`. Null where
- *  the row does not count it. */
-export function stdCounts(req: Requirement): { applicable: number | null; passed: number | null; failed: number | null } {
-  const d = req.row?.dekning;
-  if (!d || req.state === "not_configured" || req.state === "not_evaluable") return { applicable: null, passed: null, failed: null };
+/** A Standardkrav row's result counts. A rule's row (a mapping) reads the
+ *  rule's result (`ruleCounts`), as its badge and the derivation it opens do:
+ *  the contract's split counts a blank as `mangler`, which on Kopiobjekt is
+ *  the file's own object and never a finding (`copyVerdict`), so read as
+ *  Avvik it put every object in red under a Bestått badge. A standard-layer
+ *  row: Aktuelle the objects judged (`grunnlag`), Bestått `oppfylt`, Avvik
+ *  `avvik` + `mangler`, its `funn`. Null where the row does not count it. */
+export function stdCounts(
+  req: Requirement,
+  model: ModelEntry,
+): { applicable: number | null; passed: number | null; failed: number | null } {
+  const row = req.row;
+  const d = row?.dekning;
+  if (!row || !d || req.state === "not_configured" || req.state === "not_evaluable") return { applicable: null, passed: null, failed: null };
+  const result = row.mapping ? model.evaluation?.results.find((r) => r.ruleId === row.id) : undefined;
+  if (result) return ruleCounts(result);
   const failed = d.avvik === null && d.mangler === null ? null : (d.avvik ?? 0) + (d.mangler ?? 0);
   return { applicable: d.grunnlag, passed: d.oppfylt, failed };
 }

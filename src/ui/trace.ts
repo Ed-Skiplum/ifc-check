@@ -12,13 +12,13 @@
 
 import type { CheckResult, DetailLine, ReasonCode, Verdict } from "../engine/types";
 import { verdictOf } from "../engine/fundamentals";
-import type { ResultState } from "../ids/evaluate.ts";
+import type { ResultState, RuleResult } from "../ids/evaluate.ts";
 import type { StringKey } from "./i18n";
 import type { ModelEntry } from "./useModels";
 import { cellRows, storeyNames, storeyRows } from "./profile";
 import { typeGuids } from "./types/aggregate";
 import { reqDoor, treeDoor } from "./board-doors";
-import { labelOfFocus, labelOfRow } from "./requirements";
+import { labelOfFocus, labelOfRow, shownFinding } from "./requirements";
 import { findNode } from "../engine/code-tree";
 import { classificationCodes, codeGuids } from "./class-codes";
 
@@ -218,6 +218,17 @@ export interface Trace {
   rowsComplete: boolean;
 }
 
+/** A rule's Aktuelle · Bestått · Avvik, read off its result: the derivation's
+ *  stats and the IDS tab's report line both read this, so the line, its
+ *  badge (the result's state) and the band it opens are one reading. */
+export function ruleCounts(result: RuleResult): { applicable: number; passed: number; failed: number } {
+  return {
+    applicable: result.applicable,
+    passed: Math.max(0, result.applicable - result.failed),
+    failed: result.failed,
+  };
+}
+
 function checkOf(model: ModelEntry, id: string) {
   return model.report?.checks.find((c) => c.id === id);
 }
@@ -263,6 +274,7 @@ export function buildTrace(model: ModelEntry, focus: Focus): Trace | null {
     if (!result) return null;
     // A mapping rule is opened by its requirement card: the card's name.
     const card = labelOfFocus(focus, model.board?.rows);
+    const counts = ruleCounts(result);
     return {
       ...base,
       titleKey: card ?? "trace.rule",
@@ -272,9 +284,9 @@ export function buildTrace(model: ModelEntry, focus: Focus): Trace | null {
       reason: result.reason,
       notes: result.notes ?? [],
       stats: [
-        { label: "trace.applicable", value: result.applicable },
-        { label: "trace.passed", value: Math.max(0, result.applicable - result.failed) },
-        { label: "trace.failed", value: result.failed },
+        { label: "trace.applicable", value: counts.applicable },
+        { label: "trace.passed", value: counts.passed },
+        { label: "trace.failed", value: counts.failed },
         { label: "trace.shown", value: result.findings.length },
       ],
       rows: result.findings.map((f) => ({
@@ -354,13 +366,16 @@ export function buildTrace(model: ModelEntry, focus: Focus): Trace | null {
     const names = new Map(profile.rows.map((r) => [r.guid, r]));
     const label = labelOfRow(door.row);
     const rows: TraceRow[] = door.funn
-      ? door.funn.map((f) => ({
-          guid: f.guid,
-          entity: f.klasse,
-          name: names.get(f.guid)?.name ?? null,
+      ? door.funn.map((f) => {
           // The contract's own code, and the value it found: data, not prose.
-          reason: f.verdi === null ? f.grunn : `${f.grunn} · ${f.verdi}`,
-        }))
+          const shown = shownFinding(f);
+          return {
+            guid: f.guid,
+            entity: f.klasse,
+            name: names.get(f.guid)?.name ?? null,
+            reason: shown.verdi === null ? shown.grunn : `${shown.grunn} · ${shown.verdi}`,
+          };
+        })
       : door.guids.map((g) => {
           const r = names.get(g);
           return { guid: g, entity: r?.entity ?? "", name: r?.name ?? null };

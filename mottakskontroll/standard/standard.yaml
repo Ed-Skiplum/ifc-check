@@ -68,9 +68,11 @@ etiketter:
   ikke_i_tabellen: ikke i tabellen
   kodeliste_systemkode: Systemkoder NS 3451
   kodeliste_funksjonskode: Komponentkoder NS 3457-8
+  kodeliste_mmi: MMI-koder
   ark_materialer: Materialer
   ark_systemkode: Systemkoder
   ark_funksjonskode: Komponentkoder
+  ark_mmi: MMI-koder
   etasjer_telling: Etasjer
   konfigurert: konfigurert
   i_modellen: i modellen
@@ -204,6 +206,14 @@ etiketter:
   lesmeg_krav: Krav
   lesmeg_nokkeltall: Nøkkeltall
   ikke_konfigurert: ikke konfigurert
+  # A project requirement the engine has no measurement for (no `datanokkel`, or its project block
+  # is unknown to this layer): printed instead of a number.
+  ikke_maalt: ikke målt
+  # The rough georeferencing check by bounding box (forventet.georeferering.bbox, 2026-10-05).
+  georef_lokal: lokale koordinater
+  georef_global: globale koordinater
+  georef_utenfor: utenfor prosjektområdet
+  georef_z_utenfor: 'Z utenfor {min}–{max} m'
   materiale_kol: Materiale
   i_kodetabellen: I kodetabellen
   lagtykkelse_mm: 'Lagtykkelse (mm)'
@@ -225,9 +235,22 @@ etiketter:
 # override each key in krav.yaml.
 standard:
   terskel: {ok: 95, warn: 5}
+  # The objects in the check (edkjo 2026-10-21, 2026-10-27; the same rule as Mottakskontroll-typer):
+  # physical objects only, a subclass of `fysisk_klasse` and of none of `ikke_telt` (subtypes
+  # included), each left-out class with its reason. IfcSpace and the rest of the spatial structure
+  # are outside IfcElement and never counted. Read from the standard layer only (konfig.py), so every
+  # project gets the same scope; it bounds the counted set and Typeobjekt alike.
+  fysisk_klasse: IfcElement
+  ikke_telt:
+    IfcFeatureElement: ikke fysisk (åpninger, utsparinger)
+    IfcVirtualElement: ikke fysisk
+    IfcGeographicElement: terreng og origo-markører
+    IfcBuildingElementPart: del av eierobjekt, typet gjennom eieren
   telte_objekter: >-
-    Alle IfcProduct med 3D-geometri, uten IfcFeatureElementSubtraction. Andeler er av dette
-    tallet, i både regneark og PDF.
+    Fysiske objekter med 3D-geometri: IfcElement uten åpninger og andre IfcFeatureElement,
+    IfcVirtualElement, IfcGeographicElement (terreng, origo-markører) og IfcBuildingElementPart
+    (deler, typet gjennom eierobjektet). Rom (IfcSpace) telles ikke. Andeler er av dette tallet, i
+    både regneark og PDF.
   navnematching: >-
     Navn på egenskapssett og egenskaper matches uten hensyn til mellomrom og store/små
     bokstaver. Varianten som ble funnet rapporteres.
@@ -236,24 +259,25 @@ standard:
 # schema is a requirement (skjema), not a KPI. The other kpi entries stay in the workbook.
 kpi_band: [antall_typer, antall_elementer, instanser_per_type_alle, typer_med_en_instans_alle, utypede_instanser]
 
-# The band's counts (edkjo 2026-09-24): all over every IfcProduct in the file, the grunnlag of
+# The band's counts (edkjo 2026-09-24): all over every object in scope (`standard.fysisk_klasse`
+# minus `standard.ikke_telt`, 2026-10-27), with or without 3D body, the grunnlag of
 # Typeobjekt, and types by name + IFC class (begreper §1). Plain numbers, no verdict.
 kpi_alle:
   - id: antall_typer
     tittel: Antall typer
-    maaler: Typer i bruk, typenavn + IFC-klasse, over alle IfcProduct.
+    maaler: Typer i bruk, typenavn + IFC-klasse, over alle fysiske objekter.
   - id: antall_elementer
     tittel: Antall elementer
-    maaler: Alle IfcProduct i fila, grunnlaget for Typeobjekt.
+    maaler: Alle fysiske objekter i fila, grunnlaget for Typeobjekt.
   - id: instanser_per_type_alle
     tittel: Instanser per type
-    maaler: Typede IfcProduct delt på antall typer.
+    maaler: Typede objekter delt på antall typer.
   - id: typer_med_en_instans_alle
     tittel: Typer med én instans
-    maaler: Typer med ett IfcProduct, med andel av typene.
+    maaler: Typer med ett objekt, med andel av typene.
   - id: utypede_instanser
     tittel: Utypede instanser
-    maaler: IfcProduct uten IfcRelDefinesByType, med andel av elementene.
+    maaler: Objekter uten IfcRelDefinesByType, med andel av elementene.
 
 verdiktord:
   oppfylt: OK
@@ -285,9 +309,9 @@ blokker:
   - id: typeobjekt
     seksjon: ifc_helse
     tittel: Typeobjekt
-    krav_tekst: alle IfcProduct utenom romlig struktur har typeobjekt med navn
-    # Every IfcProduct in the file, not only the counted set (edkjo 2026-09-24), minus the
-    # spatial structure (IfcSite/IfcBuilding/IfcBuildingStorey/IfcSpace/zones).
+    krav_tekst: alle fysiske objekter har typeobjekt med navn
+    # Every object in scope, not only the counted set (edkjo 2026-09-24): IfcElement minus
+    # `standard.ikke_telt` (2026-10-27), so no spatial structure, IfcSpace or building element part.
     grunnlag: alle_ifcproduct
     sted: {ifc: typeobjekt, navn: IfcRelDefinesByType}
 
@@ -326,12 +350,27 @@ blokker:
     spenn_under_toleranse_m: 0.10
     sted: {ifc: romlig, navn: IfcRelContainedInSpatialStructure}
 
+  # Opt-in (`valgfri`, see the opt-in requirements below), with its own wording: the location is the
+  # IFC standard's. Every counted object has 3D geometry, a body or, without one, a 3D 'Surface'
+  # (bep_egenskapskontroll.telte). Oppfylt: a body. Mangler: the 'Surface' only, which Revit does
+  # not display (Solibri and Dalux do; spruceledger revit-hides-surface-representation, KNM RIVeg
+  # 2026-10-15). Ed-Skiplum/ifc-check#16.
+  - id: body_geometri
+    seksjon: ifc_helse
+    valgfri: true
+    tittel: 3D-geometri som Body
+    krav_tekst: 3D-geometri ligger i representasjonen 'Body', ikke bare 'Surface' (vises ikke i Revit)
+    sted: {ifc: representasjon, navn: "IfcShapeRepresentation 'Body'"}
+
   # ---- Standardkrav
   - id: systemkode
     seksjon: standardkrav
     tittel: Systemkode NS 3451
     krav_tekst: tresifret NS 3451-kode
+    # Valid = the form (`gyldig`) AND a code in the table. The form alone lets a group padded with a
+    # zero through: 36 is the group Luftbehandling, 360 is not a code (361 is the first).
     gyldig: '^\d{3}$'
+    kodetabell: kodetabell_ns3451.yaml
     sted: {ifc: klassifikasjon, system_monster: '3451', navn: IfcClassificationReference NS 3451}
     # The aggregated code list (a catalogue, not a check): rendered only while the requirement has
     # a location. Names and validity from the bundled table.
@@ -375,18 +414,11 @@ blokker:
       - {ifc: ifcklasse, tabell: mengdetype_ifcklasse.yaml, navn: IFC-klasse}
       - {ifc: komponentkode, tabell: mengdetype_ns3457.yaml, navn: komponentkode}
     sted: {ifc: materialtilknytning, navn: IfcRelAssociatesMaterial}
-    # Not a material (docs/begreper.md §4): a colour or finish, an element word, a bare number or
-    # dimension, a tool's placeholder. Carried but not usable: outside the accepted values.
-    ikke_materiale:
-      - '\bRAL\b'
-      - '\bNCS\b'
-      - 'lakkert'
-      - '^hvit$'
-      - '^(dekke|innervegg|yttervegg|vegg|gulv|tak)$'
-      - '^[\d\s.,x×]+$'
-      - '^default(\(\d+\))?$'
-      - '^MC_\d+_\d+_\d+'
-      - '^<.*>$'
+    # No validity (edkjo 2026-10-27): nothing specific to validate a material name against,
+    # so the requirement is presence only. A validity row needs a positive definition of a
+    # valid value (code table, accepted values); an exclusion list is not one. A project may
+    # still declare `ikke_materiale` (regex for names that are not a material); the validity
+    # row, the «ugyldig» findings and the gallery marks follow it.
 
   - id: kopiobjekt
     seksjon: standardkrav
@@ -417,3 +449,99 @@ blokker:
     # Fordeling shows the phases. Without it, the location above. Exactly one location either way;
     # a value that is not where it should be is reported, never looked for elsewhere.
     krav_tekst_mmi_fase: fase fra MMI-kode
+
+  # ---- Opt-in requirements (2026-10-05). `valgfri: true`: measured and reported only where a
+  # project lists the block in its krav.yaml `blokker` (konfig.py); a project that does not list one
+  # never sees it. They carry no title or requirement text here: the block takes `tittel` and
+  # `krav_tekst` from the `tittel` and `maaler` of the project requirement it ties (`krav`), and
+  # prints the [WRITE] placeholder where the project has none. Measured on the counted objects by
+  # blokkdata.py, one generic procedure per location kind:
+  #   {pset | pset_monster, egenskap}  the property on the object or its type, the object's own
+  #       value first. Present = a non-empty value. `datatype` (the IFC value type, e.g. IfcBoolean),
+  #       `gyldig` (regex) and `gyldige` (values) are its accepted values.
+  #   {ifc: gruppe, klasse, unntatt_klasser}  assigned through IfcRelAssignsToGroup to a group of
+  #       `klasse` (subtypes included) that is none of `unntatt_klasser`.
+  #   {ifc: mengdesett, qto_monster}  an IfcElementQuantity whose name matches. The quantities are
+  #       the project's (`mengder`: IFC class -> quantity names); a class it does not name is
+  #       «gjelder ikke». Present = a matching set; valid = every named quantity in it.
+  #   {ifc: materiallag}  an IfcMaterialLayerSet on the object, else on its type. Valid = every layer
+  #       has a material and a thickness above zero.
+  #   {ifc: representasjon}  the object's 3D geometry has a body, not only a 'Surface' (body_geometri).
+  #   {ifc: typenavn}  the name of the object's type (an untyped object is «gjelder ikke»). Valid =
+  #       the project's naming rule (krav.yaml forventet.typenavn, its stricter form by the object's
+  #       MMI) and, with `kodetabell`, the code before the first «-» in that table.
+  # `kodetabell` (a code table, key `kode`, found as stier.tabell_sti finds it) on a property block: the value must be
+  # one of its codes.
+  # Applicability: `gjelder_klasser` (IFC classes, subtypes included), or `gjelder_psettmal: true`,
+  # the classes whose IFC4 or IFC2X3 property set template at the location defines the property.
+  # Any other counted object is «gjelder ikke».
+  - id: referanseobjekt
+    seksjon: standardkrav
+    valgfri: true
+    # No home in the IFC standard: «ikke konfigurert» until a project declares `sted`.
+
+  - id: is_external
+    seksjon: standardkrav
+    valgfri: true
+    datatype: IfcBoolean
+    gjelder_psettmal: true
+    sted: {pset_monster: '^Pset_\w*Common$', egenskap: IsExternal}
+
+  - id: load_bearing
+    seksjon: standardkrav
+    valgfri: true
+    datatype: IfcBoolean
+    gjelder_psettmal: true
+    sted: {pset_monster: '^Pset_\w*Common$', egenskap: LoadBearing}
+
+  - id: fire_rating
+    seksjon: standardkrav
+    valgfri: true
+    datatype: IfcLabel
+    gjelder_psettmal: true
+    sted: {pset_monster: '^Pset_\w*Common$', egenskap: FireRating}
+
+  - id: tfm
+    seksjon: standardkrav
+    valgfri: true
+    # No home in the IFC standard.
+
+  - id: komponent_id
+    seksjon: standardkrav
+    valgfri: true
+    # No home in the IFC standard.
+
+  - id: produsent
+    seksjon: standardkrav
+    valgfri: true
+    sted: {pset: Pset_ManufacturerTypeInformation, egenskap: Manufacturer}
+
+  - id: system
+    seksjon: standardkrav
+    valgfri: true
+    gjelder_klasser: [IfcDistributionElement]
+    sted: {ifc: gruppe, klasse: IfcSystem, unntatt_klasser: [IfcZone, IfcStructuralAnalysisModel],
+           navn: IfcRelAssignsToGroup IfcSystem}
+
+  - id: sone
+    seksjon: standardkrav
+    valgfri: true
+    gjelder_klasser: [IfcSpace]
+    sted: {ifc: gruppe, klasse: IfcZone, navn: IfcRelAssignsToGroup IfcZone}
+
+  - id: mengdesett
+    seksjon: standardkrav
+    valgfri: true
+    sted: {ifc: mengdesett, qto_monster: '^Qto_\w*BaseQuantities$', navn: Qto_*BaseQuantities}
+
+  - id: materiale_lag
+    seksjon: standardkrav
+    valgfri: true
+    sted: {ifc: materiallag, navn: IfcMaterialLayerSet}
+
+  - id: typenavn
+    seksjon: standardkrav
+    valgfri: true
+    sted: {ifc: typenavn, navn: IfcTypeObject.Name}
+    # An untyped counted object is in scope and its type name missing (edkjo 2026-10-05).
+    utypet: mangler

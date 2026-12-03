@@ -1,7 +1,8 @@
 """Per-element check of the project property set on delivered models.
 
 The property set, its properties and the rule each one is held to are the project config's
-`prosjektpsett` (konfig.prosjektpsett); a project without one gets the generic checks only.
+`egenskapskontroll` or `prosjektpsett` (konfig.egenskapskontroll, one normalised shape); a project
+without either gets the generic checks only.
 Every check is a share of counted elements, so a model is greenlit by numbers, not by a glance.
 Quantities and typing are what Reduzer and the QTO need, checked alongside.
 
@@ -37,9 +38,11 @@ sys.path.insert(0, str(HER))
 import konfig  # noqa: E402
 import stier  # noqa: E402
 
-# Counted set: every IfcProduct carrying a 3D body representation, whatever its class.
-# Only subtractive geometry (IfcOpeningElement and other IfcFeatureElementSubtraction) drops out.
-# Spatial elements without geometry drop out by the rule itself, not by a class list.
+# Counted set: every physical object carrying 3D geometry -- an IfcElement of none of the classes
+# in standard.yaml `standard.ikke_telt` (konfig.FYSISK / konfig.IKKE_TELT: features, virtual and
+# geographic elements, building element parts) with a Body, or with no Body but a 3D 'Surface'
+# representation (HI90 engine, 2026-10-15). IfcSpace and the rest of the spatial structure are
+# outside IfcElement.
 BODY_ID = {"body", "body-fallback"}
 SOLID_TYPE = {"Brep", "AdvancedBrep", "SweptSolid", "CSG", "Clipping", "SurfaceModel",
               "Tessellation", "SolidModel", "AdvancedSweptSolid"}
@@ -48,12 +51,12 @@ TRE_SIFRE = re.compile(r"^\d{3}$")
 # Bumped whenever a check is added or its rule changes, so a cache written by an older set of
 # checks is not a hit -- it would silently blank the new check in the report.
 # 3 (2026-09-28): the counted set is ifcfast's `has_body` minus IfcFeatureElementSubtraction.
-SJEKK_VERSJON = 3
-
-REGEL_TEKST = {"tre_sifre": "finnes og er tre sifre", "fagkode": "finnes; verdien er en fagkode",
-               "lik_typenavn": "finnes og er lik IfcTypeObject.Name", "utfylt": "finnes, ikke tom"}
-# Rules whose values are tallied in `verdier`.
-TELLES = ("tre_sifre", "fagkode")
+# 4 (2026-10-20/21): rules ns3451 / ns3457, a code in the standard's table; minus `standard.ikke_telt`.
+# 5 (2026-10-27): physical objects only, IfcElement minus standard.yaml `standard.ikke_telt`.
+# 6 (2026-10-27, HI90 engine port): plus products with no body whose 'Surface' representation holds
+# 3D geometry (HI90 engine 4, 2026-10-15); property rules from konfig.egenskapskontroll.
+# 7 (2026-10-27): 5 and 6 merged.
+SJEKK_VERSJON = 7
 
 
 def sjekker(ps: dict | None) -> list[tuple[str, str]]:
@@ -64,15 +67,34 @@ def sjekker(ps: dict | None) -> list[tuple[str, str]]:
           ("Plassert i etasje", "IfcRelContainedInSpatialStructure til en IfcBuildingStorey")]
     if ps:
         ut.append((ps["navn"], "egenskapssettet finnes på objektet eller typen"))
-        ut += [(e["navn"], REGEL_TEKST[e["regel"]]) for e in ps.get("egenskaper") or []]
+        ut += [(e["navn"], e["maaler"]) for e in ps.get("egenskaper") or []]
     return ut + [("Mengdesett", "IfcElementQuantity med NetVolume og areal eller lengde"),
                  ("Materiale", "IfcRelAssociatesMaterial; lagdelte med tykkelse"),
                  ("GUID unik", "ingen GlobalId forekommer to ganger i fila")]
 
 
-def konfig_nokkel(ps: dict | None, fagkoder: list[str]) -> str:
-    """What the checks read from the project config, as a cache key."""
-    return hashlib.sha256(json.dumps([ps, fagkoder], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+def konfig_nokkel(ps: dict | None, fagkoder: list[str], rot: Path | None = None) -> str:
+    """What the checks read from the project config, as a cache key: the normalised property set
+    check, the fagkoder and the bytes of every code table it names."""
+    h = hashlib.sha256(json.dumps([ps, fagkoder], ensure_ascii=False, sort_keys=True).encode())
+    for e in (ps or {}).get("egenskaper") or []:
+        if e.get("kodetabell"):
+            h.update(stier.tabell_sti(e["kodetabell"], rot).read_bytes())
+    return h.hexdigest()[:16]
+
+
+def regler(ps: dict | None, rot: Path | None) -> list[dict]:
+    """The normalised properties compiled for the per-element loop: `monster` as a regex, the
+    accepted values (`godtatte`, or a `kodetabell`'s codes) as an upper-case set."""
+    ut = []
+    for e in (ps or {}).get("egenskaper") or []:
+        godtatte = e.get("godtatte")
+        if e.get("kodetabell"):
+            rader = yaml.safe_load(stier.tabell_sti(e["kodetabell"], rot).read_text(encoding="utf-8"))
+            godtatte = [r["kode"] for r in rader]
+        ut.append({**e, "monster": re.compile(e["monster"]) if e.get("monster") else None,
+                   "godtatte": {str(x).strip().upper() for x in godtatte} if godtatte is not None else None})
+    return ut
 FYLL = {"ok": "C6EFCE", "delvis": "FFEB9C", "mangler": "FFC7CE", "tom": "D9D9D9"}
 HODE = PatternFill("solid", fgColor="1F3864")
 HODE_FONT = Font(bold=True, color="FFFFFF")
@@ -116,23 +138,55 @@ def har_3d(p) -> bool:
     return any(_rep_3d(sr) for sr in (r.Representations or []))
 
 
-def telte(sti: Path) -> tuple[list[int], dict]:
+def _rep_flate(sr) -> bool:
+    """A 'Surface' representation holding 3D geometry (a SOLID_TYPE representation type).
+    edkjo 2026-10-15 (KNM RIVeg, Novapoint): the identifier is the exporter's label; when the product
+    has no body, a 3D 'Surface' counts as its 3D geometry."""
+    return (sr is not None and sr.is_a("IfcShapeRepresentation")
+            and (sr.RepresentationIdentifier or "").strip().lower() == "surface"
+            and (sr.RepresentationType or "").strip() in SOLID_TYPE)
+
+
+def telte(sti: Path, f=None) -> tuple[list[int], dict]:
     """The counted set (2026-09-28, ifcfast #201-#203 resolved): every IfcProduct row in ifcfast's
-    products table with `has_body` true, minus IfcFeatureElementSubtraction. Read from the STEP
+    products table with `has_body` true, or with no body but a 3D 'Surface' representation, that is
+    in scope: an IfcElement of none of the standard.yaml `standard.ikke_telt` classes (2026-10-27). Read from the STEP
     representations without meshing. Returns the step ids, ascending, and the reasons the other
-    rows were not counted. IfcSite / IfcBuilding / IfcBuildingStorey have no row in that table,
-    so a site body is not counted (ifcfast coverage boundary). `har_3d` above is the earlier
-    ifcopenshell rule and is no longer the denominator."""
+    rows were not counted: per left-out class first, then not an IfcElement (IfcSpace,
+    annotations, proxies), then no 3D body. IfcSite / IfcBuilding / IfcBuildingStorey have no
+    row in that table. `har_3d` above is the earlier ifcopenshell rule and is no longer the
+    denominator."""
     import ifcfast
     from ifcfast.classify import subtypes_of
     m = ifcfast.open(str(sti))
     df = m.products_df
-    sub = df.entity.isin(subtypes_of("IfcFeatureElementSubtraction", m.schema))
-    ids = sorted(int(x) for x in df[df.has_body & ~sub].step_id)
-    info = {"grunnlag": f"ifcfast {ifcfast.__version__} has_body, uten IfcFeatureElementSubtraction",
-            "rader": int(len(df)), "uten_3d": int((~df.has_body).sum()),
-            "aapning": int((df.has_body & sub).sum()),
-            "rad_ids": set(int(x) for x in df.step_id)}
+    rest = df.entity == df.entity
+    utelatt_klasse = {}
+    for k in konfig.IKKE_TELT:
+        treff = rest & df.entity.isin(subtypes_of(k, m.schema))
+        utelatt_klasse[k] = int(treff.sum())
+        rest &= ~treff
+    fys = df.entity.isin(subtypes_of(konfig.FYSISK, m.schema))
+    ids = [int(x) for x in df[rest & fys & df.has_body].step_id]
+    # No body, but a 3D 'Surface' representation (`_rep_flate`): counted too. Needs the open file.
+    flate = []
+    if f is not None:
+        for x in df[rest & fys & ~df.has_body].step_id:
+            r = getattr(f.by_id(int(x)), "Representation", None)
+            if r is not None and r.is_a("IfcProductRepresentation") and any(
+                    _rep_flate(sr) for sr in (r.Representations or [])):
+                flate.append(int(x))
+    ids = sorted(ids + flate)
+    grunnlag = f"ifcfast {ifcfast.__version__} has_body, {konfig.FYSISK} uten {', '.join(konfig.IKKE_TELT)}"
+    if flate:
+        grunnlag += f", pluss {len(flate)} uten Body med 3D 'Surface'"
+    info = {"grunnlag": grunnlag,
+            "rader": int(len(df)), "utelatt_klasse": utelatt_klasse,
+            "ikke_fysisk": int((rest & ~fys).sum()),
+            "uten_3d": int((rest & fys & ~df.has_body).sum()) - len(flate),
+            "rad_ids": set(int(x) for x in df.step_id),
+            # the counted products whose only 3D geometry is a 'Surface' (blokkdata body_geometri)
+            "flate": set(flate)}
     return ids, info
 
 
@@ -164,7 +218,7 @@ def finnes_nokkel(pi: dict, navn: str) -> bool:
     return any(k.replace(" ", "").lower() == n for k in pi)
 
 
-def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str]) -> dict:
+def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str], rot: Path | None = None) -> dict:
     f = ifcopenshell.open(str(sti))
     h = f.header
     ut: dict = {"label": label, "fil": sti.name, "sha256": sha(sti), "bytes": sti.stat().st_size,
@@ -172,12 +226,13 @@ def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str]) -> dic
                 "eksportert": h.file_name.time_stamp, "system": h.file_name.originating_system,
                 "klasser": {}, "sjekk": {}, "verdier": {}, "funn": []}
     produkter = f.by_type("IfcProduct")
-    ids, info = telte(sti)
+    ids, info = telte(sti, f)
     elementer: list = [f.by_id(i) for i in ids]
     n = len(elementer)
     ut["n"] = n
     ut["ikke_telt"] = len(produkter) - n
-    ut["ikke_telt_grunn"] = {"uten_3d": info["uten_3d"], "aapning": info["aapning"],
+    ut["ikke_telt_grunn"] = {**{k: v for k, v in info["utelatt_klasse"].items() if v},
+                             "ikke_fysisk": info["ikke_fysisk"], "uten_3d": info["uten_3d"],
                              "romlig_struktur": len(produkter) - info["rader"]}
     ut["tellegrunnlag"] = info["grunnlag"]
     # Products ifcfast has no row for, beyond the spatial structure it keeps in its own tables.
@@ -188,15 +243,14 @@ def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str]) -> dic
                                   and not p.is_a("IfcBuildingStorey"))
     if utenfor:
         raise SystemExit(f"FEIL: {label}: IfcProduct uten rad i ifcfast: {dict(utenfor)}")
-    egenskaper = (ps or {}).get("egenskaper") or []
-    regel = {e["navn"]: e["regel"] for e in egenskaper}
-    fag = {str(f).upper() for f in fagkoder}
+    egenskaper = regler(ps, rot)
+    regel = {e["navn"]: e for e in egenskaper}
     kopi_navn = konfig.psett_egenskap(ps, "fagkode")
     type_navn = konfig.psett_egenskap(ps, "lik_typenavn")
     navnedel = str((ps or {}).get("navnedel") or "").lower()
     treff = collections.Counter()
     per_klasse: dict = collections.defaultdict(collections.Counter)
-    verdier = {e["navn"]: collections.Counter() for e in egenskaper if e["regel"] in TELLES}
+    verdier = {e["navn"]: collections.Counter() for e in egenskaper if e["samle"]}
     # Alongside sjekk (valid values): does the key exist at all, and is it filled in.
     finnes = collections.Counter()
     utfylt = collections.Counter()
@@ -245,11 +299,11 @@ def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str]) -> dic
             if navn in verdier:
                 verdier[navn][s or "(tom)"] += 1
             # lik_typenavn: same string as IfcTypeObject.Name (IfcRoot.Name), not merely non-empty.
-            if regel[navn] == "tre_sifre":
-                ok = bool(s) and TRE_SIFRE.match(s) is not None
-            elif regel[navn] == "fagkode":
-                ok = bool(s) and s.upper() in fag
-            elif regel[navn] == "lik_typenavn":
+            r = regel[navn]
+            if r["monster"] is not None or r["godtatte"] is not None:
+                ok = (bool(s) and (r["monster"] is None or r["monster"].match(s) is not None)
+                      and (r["godtatte"] is None or s.upper() in r["godtatte"]))
+            elif r["lik_typenavn"]:
                 egen_type = s
                 ok = bool(s) and bool(type_name) and s == type_name
             else:
@@ -297,7 +351,7 @@ def kontroll(label: str, sti: Path, ps: dict | None, fagkoder: list[str]) -> dic
     ut["guid_kopi"] = guid_kopi
     ut["type_1til1"] = en_til_en(par, upar)
     ut["sjekk_versjon"] = SJEKK_VERSJON
-    ut["konfig"] = konfig_nokkel(ps, fagkoder)
+    ut["konfig"] = konfig_nokkel(ps, fagkoder, rot)
     ut["hierarki"] = dict(hierarki)
     en_instans = sum(1 for c in typebruk.values() if c == 1)
     ut["typebruk"] = {"typer": len(typebruk), "instanser": sum(typebruk.values()),
@@ -400,7 +454,7 @@ def skriv(resultater: list, dato: str, ut: Path, kode: str, ps: dict | None) -> 
             cell.fill = PatternFill("solid", fgColor=FYLL[status(andel(r, s))])
             cell.number_format = "0.0"
     ws.append([])
-    ws.append(["Tall er prosent av telte objekter (IfcProduct med 3D-geometri, uten åpninger). Grønn = 100 %, gul = delvis, rød = 0."])
+    ws.append(["Tall er prosent av telte objekter (fysiske objekter med 3D-geometri, se «Telte objekter»). Grønn = 100 %, gul = delvis, rød = 0."])
     ws.append(["Krav", *[f"{s}: {k}" for s, k in liste]])
     ws.freeze_panes = "E2"
     for i in range(1, len(hdr) + 1):
@@ -444,14 +498,14 @@ def skriv(resultater: list, dato: str, ut: Path, kode: str, ps: dict | None) -> 
     wb.save(xlsx)
 
     L = [f"# BEP-egenskapskontroll {dato}", "",
-         "Telte objekter: alle IfcProduct med 3D-geometri, uten åpninger. Prosent = andel av telte objekter som oppfyller kravet.", "",
+         "Telte objekter: fysiske objekter med 3D-geometri (IfcElement uten åpninger, virtuelle og geografiske elementer og deler). Prosent = andel av telte objekter som oppfyller kravet.", "",
          "| Krav | " + " | ".join(r["label"].replace(f"{kode}_", "") for r in resultater) + " |",
          "|---|" + "--:|" * len(resultater)]
     for s, _ in liste:
         L.append(f"| {s} | " + " | ".join(f"{andel(r, s) * 100:.0f} %" for r in resultater) + " |")
     L.append("| Elementer telt | " + " | ".join(str(r["n"]) for r in resultater) + " |")
     L += ["", "## Verdier", ""]
-    telles = [e["navn"] for e in (ps or {}).get("egenskaper") or [] if e["regel"] in TELLES]
+    telles = [e["navn"] for e in (ps or {}).get("egenskaper") or [] if e["samle"]]
     for r in resultater:
         for navn in telles:
             v = r["verdier"].get(navn, {})
@@ -488,9 +542,10 @@ def kjør(prosjekt: Path, runde_sti: Path, cache: Path, ut: Path, ifc: Path | No
          valgte: list[str] | None = None, ny: bool = False) -> int:
     y = yaml.safe_load(prosjekt.read_text(encoding="utf-8"))
     kode = y["prosjekt"]["kode"]
-    ps = konfig.prosjektpsett(y)
+    ps = konfig.egenskapskontroll(y)
     fagkoder = [str(f) for f in y.get("fagkoder") or []]
-    nokkel = konfig_nokkel(ps, fagkoder)
+    rot = prosjekt.resolve().parent
+    nokkel = konfig_nokkel(ps, fagkoder, rot)
     runde = les_runde(runde_sti, prosjekt.resolve().parent, ifc)
     dato = runde["dato"]
     tmp = cache / "bep" / dato
@@ -514,7 +569,7 @@ def kjør(prosjekt: Path, runde_sti: Path, cache: Path, ut: Path, ifc: Path | No
                 print(f"{label}: fra cache")
                 continue
         print(f"{label}: leser {sti.name} ({sti.stat().st_size / 1e6:.1f} MB)")
-        r = kontroll(label, sti, ps, fagkoder)
+        r = kontroll(label, sti, ps, fagkoder, rot)
         if r["sha256"] != m["sha16"]:
             print(f"   NB: sha256[:16] {r['sha256']} != konfig {m['sha16']}")
         r["firma"], r["versjon"], r["lastet_opp"] = m["firma"], m["versjon"], m["lastet_opp"]

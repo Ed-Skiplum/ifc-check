@@ -33,9 +33,13 @@ src/engine/      parse + run checks. Pure TS, no React, usable headlessly.
                  ruleset's `projectLayer` on top (see "The standard layer")
   storey-config.ts  `storey-config`: file storeys against the ruleset's floor
                  config (`storeys`)
+  tfm.ts         the TFM sequence model: compile, parse, agreement (see
+                 "TFM" under the Oppsett walk)
   pset-inventory.ts  every property and quantity set, with fill, examples
                  and category (see "Pset inventory")
   ifc-pset-names.ts  generated: the set names the IFC templates define
+  l1-graph.ts    `l1ToGraph`: the platform substrate's L1 tables + manifest as
+                 the IfcGraph / IfcSummary the engine reads; pure, no reader
 src/ui/          the screen, and the worker that drives the engine
   model-worker.ts  one Web Worker per file; keeps the parsed graph resident
                    so a ruleset dropped later evaluates without re-parsing
@@ -59,6 +63,8 @@ src/ui/          the screen, and the worker that drives the engine
                    (StoreyClassCensus.tsx), type ledger
   forms.tsx        gauge, distribution, KPI row, readouts
   SetupPage.tsx    the project mappings page (`#page=setup`)
+  setup/           its walk: candidates, the proposal card, bar, doors,
+                   the TFM string builder
 src/ids/         ruleset model, IDS emitter, evaluator, XSD validator
   import.ts      IDS 1.0 XML -> ruleset, per specification (see "The IDS view")
   xml-read.ts    the DOM-free XML reader the importer runs on (Node and browser)
@@ -85,6 +91,9 @@ src/ui/board-doors.ts   the elements behind a requirement, a value or a cell
 src/codelists/   bundled code lists (code -> name), generated; lookups only
 scripts/
   check-cli.ts   run the fundamentals headlessly
+  l1-fetch.ts    a konto model's L1 tables, manifest and IFC into qa/_data/
+                 (read only, the platform CLI's own sign-in)
+  l1-parity.ts   the fundamentals on wasm vs L1 per qa/_data/ model, diffed
   ids-cli.ts     author, lint, emit and run rulesets headlessly
   gen-config-template.ts  write examples/ and public/eks-config-template.xlsx
   bcf-cli.ts     export BCF headlessly, XSD-validate it, check every camera
@@ -94,6 +103,8 @@ scripts/
   module-grid-gate.mjs  the design alternatives against the layout canon
                      (rules 1, 3 to 9) in headless Chrome, per viewport class
   bento-pack-test.mjs   the module grid and the packer without a browser
+  walk-shots.mjs  every screen of the Oppsett walk rendered, shot and
+                  measured at 2560×1280 and 1440×900 (see "The design pass")
   build-wasm.sh  rebuild the vendored ifcfast wasm module
   gen-ifc-classes.py   regenerate the concrete-class lists from the EXPRESS schema
 vendor/ifcfast-wasm/   the wasm engine + PROVENANCE.md
@@ -2423,7 +2434,13 @@ group?, ownerNames?, exempt?}]` are the per-model facts (`src/ids/models.ts`).
 `label` is the IFC file name without extension, exact. `exempt` names report
 row ids (`REQUIREMENT_IDS`, a mapping role, a non-mapping rule id): those
 come back `not_applicable` with `grunn` "does not apply to model X" in
-`run`, the checks (`src/engine/exempt.ts`) and `report`. Every rule and
+`run`, the checks (`src/engine/exempt.ts`) and `report`. `ignore` (top
+level) names the same ids for the whole project: every model's row is
+`not_applicable` with `grunn` "ignored in the setup (ignore)", the
+requirement's own config kept, an ignored rule left out of the IDS export
+(`excluded`, code `ignored`). One lookup serves both (`notApplicable` in
+`src/ids/evaluate.ts`). Lint warns on an id that names nothing and refuses a
+duplicate. Every rule and
 project-layer part may carry `reference` (the citation); `description` says
 what it checks. `enabled` is present only as `false`.
 
@@ -2480,6 +2497,17 @@ built to avoid.
   is an owner ruling nobody has made; until a ruleset can express it, a
   reserved-code finding fails the rule like any other finding and sits in
   `coverage.deviating`.
+- **`minLevel`** (2026-10-06, edkjo: Reduzer and most tools reading NS 3451
+  need 3+), `ns3451` only: a code's level is its number of digits, and a
+  listed code below `minLevel` fails with finding code `level` (`code "23"
+  ... is level 2; NS 3451 level 3 or deeper is required`), counted in the
+  detail line (`, 1 below level 3`) and in `coverage.deviating`. 2 or 3
+  (lint `min-level-invalid`); set with another list or `codes` it is
+  ignored, lint warning `min-level-list`. Absent: any listed code passes, as
+  before. Checked after `reserved`; `extract` is untouched. The Oppsett Krav
+  editor sets it with `Nivå 2` / `Nivå 3+`; the value table and the
+  candidate ranking judge through the same `resolveLookup`. xlsx:
+  Klassifikasjon column `Nivå`. IDS export excludes code-lookup as before.
 - `extract` is a JavaScript regex (not XSD, not implicitly anchored) with
   exactly one capture group, the code. Lint rejects zero or several groups.
 - `source` is one of `{attribute}`, `{property: {propertySet, name}}`,
@@ -2500,8 +2528,9 @@ built to avoid.
   the member elements in `finding.members` (the cross-filter uses them).
   `select` is optional for this check; omitted selects everything.
 - Findings per subject: `<attr> is empty` · `does not match <extract>` ·
-  `code "X" ... is not in <list>` · `code "X" ... is reserved in <list>`.
-  The detail line counts all four.
+  `code "X" ... is not in <list>` · `code "X" ... is reserved in <list>` ·
+  `code "X" ... is level n; ...` (with `minLevel`).
+  The detail line counts all of them.
 
 What a type subject cannot be, and why: the parser exposes a type object only
 through the product rows that use it (`typed` + `type_name`). There is no type
@@ -2600,7 +2629,8 @@ Since 2026-10-01 the page is a walk, one section at a time: a step rail
 (Oppsett, Åpne IFC, the four mapping cards, Etasjeoppsett; freely
 clickable, current filled, configured ✓) beside the step, Forrige / Neste
 and «Lagre oppsett» pinned at the bottom. With no ruleset it opens on the
-choice (Åpne regelsett + Last ned mal, or «Veiled meg»); with one, on Åpne
+choice («POFIN» or «Egendefinert» since 2026-10-05, see "POFIN or
+Egendefinert"; Åpne regelsett + Last ned mal under them); with one, on Åpne
 IFC when no model is on the board, else on the first mapping. A property
 source is picked from the loaded models' sets and properties with element
 counts (`pset-choices.ts`, from `psetInventory` in the model or restore
@@ -2609,6 +2639,497 @@ worker, asked for only once Oppsett opens), type-to-filter, arrows, Enter;
 writes the ruleset to localStorage (`storage/saved-ruleset.ts`), restored on
 load, forgotten when the ruleset is removed, and returns to the board.
 Type-checked only; **not exercised in a browser.**
+
+Since 2026-10-05 the walk pulls (edkjo: "too many clicks and options/traces
+from the original basic config page"). Each step is one question under the
+step's name, its answer pre-picked, and «Bruk» takes it and moves on; no
+Neste. `src/ui/setup/`: `candidates.ts` (pure), `Walk.tsx` (the pieces),
+`chips.tsx` (the state chip, moved out of `SetupPage.tsx`).
+
+| Step | Pre-picked | Confirm |
+|---|---|---|
+| Typenavn (first, 2026-10-05) | the saved scheme, else POFIN Objekttypenavn (see "Typenavn") | «Bruk» |
+| Systemkode, Funksjonskode, MMI, Duplikat objekt | see "The standard first" below: standard, saved, candidate | «Bruk»; a click on a card only selects it (see "The three cards") |
+| Fase, Materiale / Produkt | Standard (`STANDARD_SOURCES`), with any project sources after it | «Bruk» keeps the step at the standard |
+| Etasjeoppsett | the saved levels, else the models' own storeys | OKFG or OKBD: the plane is the answer |
+
+- Candidates: every property in the pset inventory, run through the step's
+  own check (`previewExtract`; Duplikat objekt `copyVerdict`), scored
+  passing elements × the share of valued elements passing. Systemkode and
+  Funksjonskode also try the Uttrekk `extractFromExample` gives for the first
+  word of the most frequent value (a code before its name), and write it on
+  confirm. MMI with no codes listed ranks against every preset's codes, so a
+  width of 300 sinks; the evidence shown is the rule's own format check. A
+  new Duplikat objekt rule names no value and so has no candidate. Nothing
+  passing: «Ingen treff» and the picker (without «Egenskapen er ikke med»).
+- Evidence on a proposal: Produkter `carrying / models' products`, Verdier
+  `passing / distinct`, the state chips. A saved property the models lack is
+  red with `0 / N`, on the card and in the picker's card.
+- The bar: one segment per step in its `segmentState` (see "The first
+  screen" below; a click jumps), `n / N` beside it. On confirm, the next step opens under a strip naming the
+  confirmed step with its result: the chips on a mapping step, the report
+  row's state and figure (`requirements.ts`, as the IDS tab) on a layer step,
+  `matched / model storeys` on Etasjeoppsett. `pick-in` animation, off under
+  prefers-reduced-motion.
+- «Hopp over» moves on and changes nothing; Forrige goes back. Neither on
+  the IFC stage (below).
+- End (`Oppsummering`): per step what was set and each model's report-row
+  result; the outcome as a count per verdict over those rows; «Lagre
+  oppsett», which saves and opens the IDS tab (`tab=project`).
+- Behind each step's «Avansert»: what is neither the mapping nor the value
+  requirement (since 2026-10-05, see "The mapping layout"): MappingCard with
+  switch, Gjelder, the values list (its «+» codes), Uttrekk, Eksempel, the
+  MMI sheet; StoreyCard, its template and the models' storeys; TFM's
+  compiled regex. The layer steps have no door left. Behind «Last ned» in
+  the bar: the ruleset name and the three downloads.
+
+**The standard first (2026-10-05).** edkjo: "You're assuming that all
+projects use RefClass_NS3451 etc as in KNM. They dont, and hiding the
+mapping behind avansert is a bad move. If anything, suggest the standard as
+in POFIN, since thats built on NS8360 etc". The walk had pre-picked the
+saved source, and a browser's saved ruleset from KNM put
+`KNM_Project.RefClass_NS3451` on every model.
+
+- `src/engine/pofin-standard.ts`: POFIN 2.1 EIR bygg's sources (lines
+  ~423-486 of `02-1-eir-bygg.md`), with the Uttrekk each value form needs.
+  `ROLE_STANDARD`: Systemkode `NONS_Reference.RefPriSysOcc`
+  (`^(\d{1,4})\.\d+(?:\.\d+)?$`: the NS 3451 class before `.løpenummer`,
+  optional `.undernummer`, 2341.001); Funksjonskode
+  `NONS_Reference.RefCompOcc` (`^([A-ZÆØÅ]{1,3})\d+$`: the NS 3457-8
+  component code before the running number, DUZ007; edkjo: "NS3457-8 is not
+  the name … it is the component code"); MMI `NONS_Process.ProcessStatus`
+  and Duplikat objekt `NONS_Process.DuplicateOwnedBy` with the rule's own
+  check. The captured class is checked against the step's list as any code.
+  Also listed: Objekttypenavn (type Name, `^([A-ZÆØÅ]{1,3})\.\d+$`) and
+  Lokasjon system `NONS_Reference.RefPriSysLoc`.
+- A mapping step lists, in this order: «Standard» with its count in the
+  loaded models (`standardOption`; red `0 / N` when they lack it, never
+  hidden), the ruleset's saved source tagged «Regelsett» with its count
+  (left out when it is the standard), then up to 3 model candidates
+  (`rankCandidates`, now also trying the whole value and the standard's
+  Uttrekk). Names print raw, `Pset.Name`.
+- Pre-pick (`prePick`, pure): the saved source when the models carry it
+  (elements with a value), its count cannot be read (attribute,
+  classification), or it was set on this step; else the standard when the
+  models carry it; else the top candidate; else the saved, else the
+  standard, at 0. A saved source with 0 hits never wins over one with hits.
+  «Bruk» on the standard writes its source and Uttrekk (target Forekomster).
+- «Endre» on the card opens the source editor on the step (`SourceEditor`:
+  Kildetype, the full picker with «Egenskapen er ikke med», attribute,
+  classification system). The TFM step's «Endre» opens its property and
+  Lokasjon pickers. Lokasjon's chip lists `NONS_Reference.RefPriSysLoc`
+  first, tagged «Standard» with its count; a new TFM rule pre-binds it when
+  the models carry it. The TFM string has no standard source (it is not
+  RefCompOcc).
+
+Verified: `tsc`, selftest (the table's shape, the standard examples read
+to their codes against NS 3451 / NS 3457-8, a standard absent from the
+model counts 0, the pre-pick cases). **Not exercised in a browser.**
+
+Verified: `tsc`, selftest (candidate ranking: a code before its name, MMI
+against the presets, Duplikat objekt with and without values, nothing
+passing). **Not exercised in a browser**: no click of the walk, the doors,
+the focus on «Bruk» or the landing on the IDS tab has been seen.
+
+**The mapping layout (2026-10-05).** edkjo: "We want a certain kind of
+information. We map it from property A by default. But we might want to map
+it from property B. We need to see this in a clear UI anyway: What we're
+mapping to + what we're currently mapping from + options for mapping" · "and,
+of course: if there are any quality requirements to the value itself.
+Mapping is the infrastructure, not the validity check."
+
+One component, `src/ui/setup/Mapping.tsx` (`MappingLayout`, `ToZone`,
+`FromSource`, `OptionList`, `Mapped`, `Valid`), four zones always in the
+same place: TO ← FROM │ OPTIONS in one row (stacked with ↑ under `md` and in
+a popover), then the requirement zone on its own surface, headed «Krav»
+(`field.requirement`, the only zone header). The arrow is the relation; no
+other zone text. The result splits the same way and is never merged:
+MAPPED (`kpi.products`, elements carrying FROM of the models' products, red
+at 0) in FROM; VALID (`field.values`, distinct values passing of distinct,
+the elements per state, up to five failing values) in the requirement zone;
+no requirement, no VALID. The walk's column is `max-w-5xl` for the row. A
+step in the layout carries its name in TO, not in a page heading
+(Materiale / Produkt keeps its heading; its two branches are the TOs).
+
+Pick and confirm, one rule for every step: a pick in OPTIONS (click, or ↑ ↓
+then Enter) changes FROM and the counts, never moves on; «Bruk» writes FROM
+and moves on. The mapping steps used to confirm on a click of a row; the TFM
+step already swapped on a pick, so all now follow it.
+
+| Step | TO | FROM | OPTIONS | Requirement (edited there) |
+|---|---|---|---|---|
+| Systemkode, Funksjonskode | name, POFIN example (`PofinSource.example`: 2341.001, DUZ007) | the pre-picked or picked answer, tag «Standard»/«Regelsett»/none | standard (always, 0 / N included), saved, up to 3 candidates; «Endre» = `SourceEditor` | the bundled list as pills; lint wants one, so no «Ingen» |
+| MMI | name, 400 | as above | as above | «Kun format» (`codes: []`, its Uttrekk shown), the presets, the codes table; replacing codes asks |
+| Duplikat objekt | name, RIV | as above | as above | «Ingen» (both lists empty), Kopiverdier, Egne verdier |
+| Fase | name | the cascade: the standard's sources, then + the project's | Standard (always current, a pick keeps the step), «Via MMI» once the MMI codes carry phases, «Endre» = `LayerList` | the accepted phases (`phaseAccepted`), as data |
+| Produkt, Materiale (one layout each) | branch name | as Fase, per branch | as Fase | Produkt «Ingen» (MAPPED only); Materiale ≠ `NOT_A_MATERIAL`, as data |
+| TFM | name, `+123456=360.001-JV401` | the draft's property | the ranked candidates (the draft first when they lack it), «Endre» = the picker | the sequence builder; VALID with no failing list (the chip row lists them) |
+| TFM Lokasjon (chip popover, compact) | Lokasjon, ByggA | the bound property | standard first with its count, the sharing properties, «Ingen», «Endre» = the picker | ⇄ TFM: agreement with the string's own Lokasjon |
+| Typenavn | not in the layout since the design pass (its own composition, see "The design pass"): nothing to choose FROM, one decision, the scheme | | | |
+
+The layer steps' MAPPED and VALID are the report row's, per model
+(`layerSplit`): MAPPED the elements the branch's sources answered for
+(`dekning.kilder`, `gren` on `material-product`) of `grunnlag`; VALID that
+less `avvik` (on `material-product` only a material can be avvik). The
+mapping steps' are the pset inventory's, as before.
+
+Verified: `tsc` (app, node), selftest (458, the examples pass the
+standard's Uttrekk). **Not exercised in a browser**: no pick, keyboard
+move, Enter, popover or stacked width has been seen.
+
+**The first screen (2026-10-05).** edkjo, live at 2560×1278 in the
+skiplum.com frame, on «Last opp IFC» with a saved ruleset: "is this great
+UI?". It was not: a bar six-tenths green before any model, «Last opp IFC»
+twice (heading and a flat green banner 800 × 137), Forrige, Hopp over and
+Last ned around it, all in a column pinned to the top with ~80 % of the
+screen empty, and «ifc-check» in the app bar under the host frame's own.
+
+- The IFC stage (`current === "ifc"` with no model `ready`): one drop
+  target, `IfcDrop` (`setup/Walk.tsx`), dashed at rest with an upload glyph
+  in SVG, the step's name once and `accept.ifc`; hover outlines it green,
+  a file held over the page fills it pale green (`dragging`, `App`'s drag
+  depth). A drop anywhere lands through `App`'s root drop, which fills the
+  window. Click and Enter open the file dialog. Sized by `STAGE_WIDTH`:
+  16:10, `min(frame, 72cqh × 1.6)`, so 72 % of the walk's height at most.
+  No heading, no bar, no `n / N`, no Last ned, no Hopp over (hidden rather
+  than shown empty: nothing on the screen but the target). Forrige only
+  when a step is held, i.e. the walk came through the choice (POFIN or
+  Egendefinert) or a detour; the default entry has none.
+- While a file is read the sweep (`ifc-sweep`, static under reduced
+  motion) runs along the target's foot. Once a model is `ready`, `App`
+  moves the step on to the first mapping (it used to on the file's arrival,
+  before it was read); on the default entry `firstStep` turns over with it.
+  A file that failed keeps the stage, with the file list saying why.
+- With a model loaded the IFC step keeps the target, the list, the bar,
+  Forrige / Neste and Last ned.
+- The bar (`segmentState`, `candidates.ts`, pure, selftested): `done`
+  (green) only with a model loaded and the step either confirmed in this
+  Oppsett while one was (`confirmStep`, every «Bruk» / plane / TFM / type
+  scheme), or its saved answer has hits in the loaded models; `saved`
+  (hatched muted/line) a saved answer not checked against a model (none
+  loaded, 0 hits, or not countable: an attribute or classification source,
+  psets or report not read yet); `open` the bare track; the current step
+  dark unless done. Hits: mapping and TFM, elements carrying the property
+  (pset inventory); Typenavn, the type Names reached; Fase, Materiale /
+  Produkt, the `prosjekt` sources' `n` on the report row; Etasjeoppsett,
+  model storeys the levels match. The summary's ✓ (`done`) is unchanged.
+- The frame, every step: the bar pinned on top, the step in a scroll area
+  under it (a size container). `FRAME`: `max-w-5xl` (64rem) below 1536 px,
+  80rem from 1536, 100rem from 2200; the bar shares it; 12 px margin.
+  Vertically a 2 : 3 pair of spacers puts a short step at the optical
+  centre; a tall one starts 24 px under the bar and scrolls in the walk.
+- In an iframe (`window.self !== window.top`, try/catch: a refusal counts
+  as framed) the no-model header drops its «ifc-check»; Oppsett, sign-in
+  and NB/EN stay. Standalone unchanged.
+
+Verified: `tsc` (app, node), selftest (485, the segment rule). **Not
+exercised in a browser**: sizes are computed, not measured (at 1440×900
+the stage is about 980 × 613; at 1920×1080 about 1188 × 742).
+
+**The design pass (2026-10-05, rendered).** edkjo looked at two screens
+built on tsc alone and asked "is this great UI?". Every screen of the walk
+is now rendered by `scripts/walk-shots.mjs` (below) and was looked at, at
+2560×1280 and 1440×900, before and after. What changed, and why:
+
+- The app bar while Oppsett is open is the plain bar (name unless framed,
+  sign-in, Oppsett, NB/EN), with or without models: Tøm alle, Tøm buffer,
+  BCF, Eksporter PDF and the ruleset's Fjern sat over the walk. The board's
+  bar is unchanged (`App.tsx` `plainBar`).
+- A step's name is the lead (`STEP_TITLE`, 34 px semibold, `Mapping.tsx`);
+  zone and figure labels are 12 px (were 10 px, unread).
+- The primary's weight follows the state (`confirmClass`, `Walk.tsx`):
+  «Bruk» is filled when the answer has a result on the loaded models, else
+  outlined (`CONFIRM_QUIET`), still the way on. Per step: mapping steps,
+  FROM has hits (MAPPED decides, not VALID: "mapping is the
+  infrastructure"); Typenavn, the scheme matches a type Name; TFM, a source
+  and a value on the sequence; Fase and Materiale / Produkt, a branch's
+  MAPPED above 0 (or no report yet); the POFIN prompt, «Gjennomgå» is filled
+  when a POFIN row fails on the loaded models, else «Aksepter oppsett». With
+  no model read every primary is filled. «Endre» (`fixClass`) leads (heavy outline, since the second pass) when
+  the answer gives nothing and no listed option has hits (the fix is then
+  the picker); `data-lead` carries the state for the driver.
+- Typenavn no longer draws the mapping layout (an OPTIONS zone of one "–";
+  a FROM box with Produkter 373 / 545 beside Typeobjekt 75,2 % · 373 av 496,
+  two measures with two denominators in one box). Its own composition, on
+  the golden split from `lg`: the name, `DUZ.001 ← Attributt Name`, the
+  scheme panel (red edge while it matches nothing) with the off list; beside
+  it «Typer» n / N large (distinct type Names on the scheme, the only
+  number of the step's own), then, apart, Typeobjekt (the board's row, as
+  context), then «Bruk».
+- The off list (`ChipRow.tsx`, both builders): the value as it is, the
+  piece the sequence wanted set in where it leaves it as that piece's chip
+  in small (`WantedChip`: its face, its second line), what did not fit
+  underlined in red; the count under its column's name, «Produkter».
+- The chip row's inner + gaps show on hover or focus only (the last one
+  always); the gap keeps its width, so opening one moves nothing.
+- The type name parts, in order: NS 3457-8, NS 3451, Siffer, Bokstaver,
+  Deltegn, Tekst, Godtatte, Mønster. Deltegn is one of `. - _ / : ␣ + =`
+  (`NAME_SEPARATORS`), stored as `{text}`; a text part that is exactly one
+  of them reads back as Deltegn and shows its glyph (TFM's `sepGlyph`); an
+  insert between two non-separators opens on Deltegn, "." pressed.
+  Siffer and Bokstaver take a count (1+, 1 … 6)
+  and are stored as the pattern they are, `\d{3}`, `[A-ZÆØÅ]{2}`, `\d+`
+  (`digitsPart`, `lettersPart`, `partShape` in `engine/type-name.ts`); a
+  saved pattern that is exactly that reads back as the part (`[0-9]{n}` and
+  `[A-Z]{n}` too). The ruleset format is unchanged. A chip shows its example
+  (001, AB) over the part's name and count (`partLabel`), which the summary
+  uses too.
+- OPTIONS with nothing listed draws nothing (it drew "–"); `MappingLayout`
+  takes no `options` and then has no third column. TFM with no candidate
+  says «Ingen treff» in FROM itself; the picker under it is open.
+- The POFIN prompt's rows carry no ✓ (all of them are set by definition).
+- The choice: the POFIN tile's `bg-green` lost to the shared tile's
+  `bg-panel` and its cream text was unreadable; tiles now set their own.
+- The frame's 100rem step never applied (an arbitrary `min-[2200px]` sorts
+  before `2xl:` in Tailwind v4): now `min-[137.5rem]`, measured 1600 px at
+  2560.
+- The bar: the current segment is taller (12 px against 6 px), so it reads
+  by shape as well as colour; the open track is darker; hatched stripes on
+  the field.
+
+Measured (walk-shots, round2): no horizontal scroll at either size. At
+2560×1280 the content block is 63 % of the width and 27–74 % of the height,
+top 164–454 px (short steps at the optical centre). At 1440×900, 71 % wide;
+Materiale / Produkt, TFM, «Endre» and «Avansert» open, and the summary after
+POFIN scroll inside the walk.
+
+Not changed, seen: the summary and the landed strip print the report row's
+figure as the IDS tab does (Typenavn «Avvik 100 % · 10 av 10
+IfcTypeObject» counts type objects; the step's «Typer» counts distinct
+Names, 0 / 11 on the same model); the Materiale requirement shows
+`NOT_A_MATERIAL`'s patterns raw; a pre-picked mapping candidate can be an
+odd property (Systemkode ← `MMI.MMI dato` on OBF ARK) because the ranking
+scores what passes.
+
+**The second pass (2026-10-05, after an independent review of the
+rendered screens).** What changed, and why:
+
+- One denominator per kind of thing. The step counted every product row
+  (84 on OBF ARK), its rule's report row the physical elements it selects
+  (80), the standard layer products less openings (82). The walk now counts
+  over what its rules select: the worker's pset inventory takes `owners`
+  (`walkSelection`, `engine/walk-selection.ts`, the `physicalElement` group
+  over every schema), `picker.total` and the type Names likewise; MAPPED
+  counts valued elements, as the report counts presence. Every figure says
+  what it counts: «Fysiske elementer» (`walk.selected`, the rule builder's
+  own term) on the step and appended to a mapping row's figure, the row's
+  own class (IfcProduct, IfcTypeObject) elsewhere. VALID adds «mangler»
+  (elements with no value), so the chips add up to the report's figure.
+- The same source: the landed strip always reads the step's report row
+  (`advanceLive`); a step whose FROM is what the ruleset holds shows that
+  row (`ReqResult`) in its requirement zone; Fase and Materiale / Produkt
+  show their row once, under the branches. No ✓ beside a result: the strip
+  has no mark, the summary marks set / not set as ● / ○ in ink.
+- The bar's count is the steps done (the segments' green), not the
+  position; the position is the tall segment.
+- After «POFIN» the summary lists the prompt's rows first, in its order,
+  then a heavy rule, then the rest.
+- Candidates (`candidates.ts`): a quantity set (`BaseQuantities`, `Qto_`)
+  is never one; a date-shaped value never passes; below half of the valued
+  elements passing a property is no candidate; a property whose name names
+  the list (3451, 3457, MMI) scores ×4 and sorts first. Only a `strong`
+  candidate is pre-picked: for a code list, one whose name names it; for
+  MMI, also one passing ≥ 80 %. FROM shows up to five real values.
+- Colour is status only: FROM's frame is neutral when found; a selected
+  option is outlined and bold (no green fill); «Endre» leading is outlined
+  heavy; «✓ 0» is grey; Duplikat objekt's absent property is not red (blank
+  is own).
+- Typenavn's off list: the name whole with one mark (✗); the wanted piece
+  set in only when the name nearly fits (its first two pieces take the
+  scheme), so a lone code letter («B» of «Betongsøyle») is no match.
+- «Bruk» has one place and one look: the walk's foot (`data-walk-foot`),
+  pinned under the step's scrolling panel, with ← Forrige and «Hopp over»;
+  a step draws `StepConfirm`, which portals into the foot's slot. The POFIN
+  prompt's two ways on sit there too. Etasjeoppsett: OKFG / OKBD are a
+  choice (outlined when picked), «Bruk» writes the levels with it. The
+  landed strip has its own fixed slot under the bar, the step's name is at
+  the panel's top (measured: 161 px on every step at both sizes; «Bruk» in
+  view on every screen).
+- Regex off the main surface: MMI «Kun format» reads `0 | Siffer · 3`
+  (`patternParts`); Materiale's requirement lists a value each pattern
+  refuses (`NOT_A_MATERIAL_EXAMPLES`, selftested against its pattern), the
+  patterns behind the step's «Avansert».
+- TFM leads with the builder; the property row is under it; the property
+  tree opens only by «Endre»; Lokasjon's chip popover is the part pills and
+  a compact source list (no nested mapping step).
+- Systemkode's and Funksjonskode's requirement show their own list; every
+  list is a switch in «Avansert» (`MappingCard`, «Kodeliste»).
+
+**The third pass (2026-10-05, edkjo live at 2092×1165: "Doesnt say where
+they're looking for type name, and doesnt allow skipping. Still large
+distance between UI elements and navigation" · "also, misaligned boxes").**
+
+- Typenavn is in the mapping layout again, with a real FROM: «Attributt»,
+  the IFC type classes the model's selected elements are typed by
+  (`IfcWallType.Name` …, up to four, `+n`), five real type Names, and the
+  selected elements whose type carries a Name («Fysiske elementer»). No
+  OPTIONS: `TypeNameCheck` has no source, it reads the type's Name only, so
+  an alternative (ObjectType, a property) would need a new check shape.
+  «Typer» n / N heads the names off the scheme; their counts are headed
+  «Fysiske elementer» (`ChipRow` `offHead`, `countLabel`).
+- The actions (← Forrige · «Hopp over» as a button · «Bruk») are one row
+  right under the step's content (`data-walk-actions`, 16 px), in the frame's
+  width, and stick to the walk's foot only when the step is taller than the
+  screen. No action row on the choice. The counter is the position again
+  (n / N; none on the summary).
+- One box treatment (`PANEL`, `Mapping.tsx`): FROM, OPTIONS, Krav, the
+  editor, the TFM builder, the storey boxes, the result rows, the summary
+  and the action row are all `border border-line bg-panel` (+ p-4), which
+  the design's card rule rounds and shades alike; FROM's state is a ring
+  inside it. FROM and OPTIONS stretch to one row. One gap, 16 px, between
+  every block. The walk scrolls with a symmetric gutter, so the frame keeps
+  the bar's edges when a scrollbar appears.
+- `walk-shots.mjs` now renders 2092×1165 too, measures the box grid (rows
+  by top edge: equal bottoms and gaps, right edge = frame, left edge = frame
+  or the step's name; bar and action row on the frame's edges; equal row
+  gaps; 1 px), the gap above the action row, and checks skip on Typenavn
+  (state `s`: fresh, skip; summary ○ and «–»; state `c` the same on a saved
+  ruleset; state `b` under POFIN the template's rule stays, ●).
+
+**The three cards (2026-10-05, the four mapping steps only).** edkjo on the
+TO ← FROM │ OPTIONS + Krav composition: "I still dont see the UI with
+Requirement vs Default vs Manually map to what is in the model. Not a clear
+UI, and it's like you've cornered yourself in big boxes with bad content and
+lots of whitespace." Systemkode, Funksjonskode, MMI and Duplikat objekt now
+draw `src/ui/setup/MappingCards.tsx` (`MappingStep`, moved out of
+`Walk.tsx`); the other steps keep `MappingLayout` unchanged. Top to bottom,
+in one column (`COLUMN`, `max-w-[72rem]`, the frame's width below that; the
+landed strip shares it, the bar keeps the frame), 16 px between blocks:
+
+- The step's name with the POFIN form example beside it (2341.001), then
+  one line: «Krav», a pill naming what the value must be (the code list's
+  label; MMI «Kun format» / the preset's name / «MMI» for own codes;
+  Duplikat «Ingen», «Kopiverdier», «Egne verdier»), then three of its codes
+  as chips (`LIST_EXAMPLES` in `candidates.ts`, selftested in the list and
+  not reserved; MMI the format's parts or the first three codes; Duplikat
+  the values). The pill opens `MappingRequirement` in a panel over the page
+  (`KravLine`; Escape or a press outside closes it, a dialog it opens does
+  not). Lint errors on the list, codes or values outline the pill red.
+- Three cards, one row (stacked under `md`), tops aligned, each as tall as
+  it holds (`items-start`), radio semantics (`role=radio`, the one
+  selection outline `outline-ink`): «Standard» (the POFIN source),
+  «Funnet i modellen» (the best-ranked candidate, up to two more as rows
+  `name · n / N` that make it the card's pick; «Ingen treff» and disabled
+  with none), «Velg selv» (the pset inventory searched inline, the list open
+  while the field has focus, «Egenskapen er ikke med» opening the two
+  fields; Kildetype as a select in the card's head for an attribute or a
+  classification system). Each shows the source raw, «Fysiske elementer»
+  n / N (red at 0, not on Duplikat) and «Verdier» passing / distinct (none
+  when the property has no values), up to five values.
+- The saved source goes where it is: on the standard card when it is the
+  standard, on the model card when it ranks, else on «Velg selv»; tagged
+  «Regelsett» in the card's head. The pre-pick (`prePick`) is unchanged and
+  picks the card. A click selects a card (a candidate row also sets the
+  model card's pick); «Bruk» writes the selected card's source and moves on
+  (a «Velg selv» pick is a draft until then, `onManual`). Nothing advances
+  on a card click.
+- The action row right under the cards; «Avansert» (`MappingCard`, as
+  before) under the action row (`after` in `SetupPage`).
+
+Gone from the step: the per-state chips, the failing values and the report
+row under Krav (the landed strip and the summary still print the row), the
+«Endre» source editor (`SourceEditor`; its pieces are in «Velg selv»). New
+strings: `setup.foundInModel`, `setup.chooseSelf`.
+
+Measured (walk-shots round11, local dev server): no scroll at 1440×900 on
+any of the four steps, Avansert closed; content block 356–504 px there
+(702 with Avansert open on Systemkode); card tops aligned and the three
+gaps 16/16/16 on every shot. **Not seen on the deployed site.**
+
+### `scripts/walk-shots.mjs`
+
+```bash
+node scripts/walk-shots.mjs --round round3 [--states a,b,c] [--vp 2560x1280,1440x900]
+```
+
+Starts the Vite dev server in-process (port 5191, its own cache dir
+`tmp/.vite-walk`) and one headless Chrome (CDP 9341, >= 3.5 GB free) with
+one page; stops only those. Reduced motion is emulated. States from cleared
+storage: `a` choice, «Egendefinert», the IFC stage, OBF ARK (Sophies Minde,
+873 kB) dropped, every step's primary to Oppsummering, plus a chip's
+popover, the insert menu, on Systemkode the Krav panel, «Velg selv» with
+"Ref" typed and then a pick, «Avansert», TFM's Lokasjon popover and
+the IFC step with a model; `b` a model on the board, «POFIN», the prompt,
+«Aksepter oppsett», then again «POFIN» → «Gjennomgå» skipped through; `c`
+`tests/fixtures/private/*knm*.ruleset.json` saved in localStorage, KNM_RIB
+(a Revit export, free-text type names) dropped, skipped through. Each screen
+is shot at every viewport to `C:/workspace/toolkit/ifc-check/tmp/walk-pass/
+<round>/<WxH>/<state>-<nn>-<step>.png` (the main checkout's tmp, so a
+worktree's shots outlive it) and measured: the content block
+(`[data-walk-content]`) against the viewport, top offset, whether the walk
+scrolls, horizontal scroll (exit 1), and on a mapping step the cards' tops,
+heights, widths and the gaps Krav → cards → actions → «Avansert» (the box
+grid lets the cards' bottoms differ; the bar is held to the frame, not the
+column). A table on stdout,
+`measure-<states>.json` beside the shots. It proves what renders locally,
+not the deployed site.
+
+Mengdetype is not a step (2026-10-05, edkjo: "It's not something to check,
+but something to assess … it's not a property or attribute"). The walk, its
+bar, the end summary and the «Avansert» doors do not offer
+`projectLayer.material-product.mengdetype`. A ruleset that carries the list
+still loads, evaluates and is written back unchanged, JSON and workbook
+(selftest); the engine reads it as before (see "The standard layer"). The
+config template (`config-template.ts`, `eks-config-template.xlsx`) still
+carries a mengdetype row, as one row of every part the workbook takes.
+
+### TFM (2026-10-05)
+
+edkjo: "we also need a TFM builder there. Tverrfaglig merkesystem. Default
+is the standard" · "a very intuitive string builder" · "other properties
+come into play as components: system, function and location".
+
+- Engine: `src/engine/tfm.ts`, a port of tfm-check's sequence model
+  (`backend/engine/constants.py`, `rules.py`; read, never edited): nine
+  parts, eight separators, the per-part forms, the digit lock on Etasje,
+  Subnr, Løpenummer, Komp.nr, Rom. Default Statsbygg PA 0802, `+ Lokasjon
+  = Systemkode . Løpenummer - Komponent Komp.nr` (`+123456=360.001-JV401`).
+  Tokens are objects (`{part, digits?}`, `{sep}`, `{text}`); the regex is
+  anchored at both ends (tfm-check: start only). A miss says where the
+  string leaves the sequence (longest leading run) and which token follows.
+- Ruleset: an extended rule whose check is `{type: "tfm", source, sequence,
+  bindings?: {Lokasjon}}`; the check type is the `tfm` role, as with
+  copy-object (`MappingRole`, one per ruleset, exemptable). Lint codes
+  `tfm-*`; the schema's `tfmToken`. The workbook has no TFM sheet: the rule
+  rides «Andre regler» as JSON and round-trips (selftest).
+- Check (`evaluate.ts` `tfmSubjects`): per element, shape, then each bound
+  part literally (equal, or a code before a name): Systemkode against the
+  system-classification rule's reading (code and value), Komponent the
+  component-classification rule's, Etasje the element's storey as a level
+  (`matchStoreys` with the model's policy; only a storey that IS a level),
+  Lokasjon `bindings.Lokasjon`. Shape only, with the reason in the row:
+  `no-binding` (Løpenummer, Subnr, Komp.nr, T-suffiks), `unbound` (the step
+  skipped, the rule off, no binding), `not-exposed` (Rom: the graph carries
+  storey containment only; Etasje with the unit unresolved),
+  `not-comparable` (no bound value takes the part's form, e.g. a
+  three-letter NS 3457-8 code against PA 0802's two letters). Nothing is
+  translated between code lists. Findings `empty`, `no-match`,
+  `disagree-<part>`, one per disagreeing part; `failed` counts elements.
+- Report: the row has `mapping: "tfm"`, `dekning` (oppfylt = shape and
+  every compared part agree), `fordeling` per string, and `deler` (per part:
+  `del`, `kilde`, `kun_form`, `samsvar`, `avvik`, `uten_verdi`). The
+  requirement «TFM» is listed in Standardkrav only when the row exists; no
+  `not_configured` row is added for rulesets without one. The board's
+  value doors read `codeLookupSubjects`, which now answers a tfm rule.
+- The step (`setup/TfmBuilder.tsx`, after Etasjeoppsett): pre-pick as the
+  other steps (`rankTfmCandidates`: values parsing against the saved or the
+  standard sequence). A draft until «Bruk»; another candidate swaps the
+  property without moving on. The chip row is the example string; drag,
+  ← →, Delete, click to edit, `+` gaps to insert; Lokasjon's chip lists the
+  properties sharing its segments (`rankPartBindings`) and «Ingen». Live:
+  the evidence (`previewTfm`, shape only) and five values off the sequence.
+  Agreement lands after «Bruk» (`TfmResult`, from the evaluated row).
+  «Avansert»: the compiled regex. The property, picked or typed by hand,
+  is under the step's «Endre»; Lokasjon's under «Endre» in its chip's
+  popover (2026-10-05, "The mapping layout").
+
+Verified: `tsc`, selftest (Statsbygg and an adapted sequence, the miss
+position, digit lock, literal text, agreement, comparability, the check on a
+synthetic model with all four bindings and Rom, the report row, lint
+refusals, schema, JSON and workbook round trips, the walk's ranking).
+**Not exercised in a browser**: no drag, keyboard move, editor popover,
+insert, reset, live count or landing has been seen; the drag's drop gap
+on wrapped rows is unmeasured.
 
 Verified headlessly: `selftest` asserts each mapping lint refusal, the schema
 refusal of a code-lookup with neither list nor values, a values lookup on a
@@ -2622,6 +3143,114 @@ KNM_ARK / RIV / RIB (KNM_Void-demo `01_inn/export_2026-09-14/`) is
 byte-identical to before the mapping was added (84/84, 4/4, 2/2 no match) —
 that ruleset carries no `copy-object` mapping, so this exercises the
 no-filter path, not the exclusion itself.
+
+### Typenavn (2026-10-05)
+
+edkjo: "Type name can follow that suggestion or something else. The
+important thing is that everything is typed, and it should be possible to
+set a naming scheme by regex or by accepted value lists" · "where we build
+in NS3457-8 and NS3451 as options to select. Can also be a hybrid: List item
+one part, regex another part".
+
+- The step (`setup/TypeNameStep.tsx`), first after Åpne IFC, named
+  «Typenavn» (`check.type-name-placeholder`, the board's existing term).
+  Typed: the board's Typeobjekt row (the `element-typed` fundamental,
+  advisory, unchanged), as the IDS tab reads it; nothing recounted.
+- The scheme is a sequence of parts, each `{list: "ns3457-8" | "ns3451"}`,
+  `{values: [...]}` (comma- or line-separated, `setup/ValuesInput.tsx`),
+  `{regex}` or `{text}`, edited in the TFM builder's chip row
+  (`setup/ChipRow.tsx`, moved out of `TfmBuilder.tsx` unchanged). Offered
+  as NS 3457-8, NS 3451, Siffer, Bokstaver, Deltegn, Tekst, Godtatte,
+  Mønster; Deltegn is a one-character `{text}` part; Siffer
+  and Bokstaver are `{regex}` parts with a count (see "The design pass"). The
+  suggestion and «↺ Standard» is POFIN Objekttypenavn (NS 8360-1),
+  `[NS 3457-8] "." /\d+/` (`POFIN_TYPE_NAME`; the number's width is not set
+  by the standard). Live: the loaded models' distinct type Names matching,
+  `n / N` «Typer», and up to five off it with where each leaves it. The
+  scheme is on the step; there is no «Avansert» here.
+- Engine (`src/engine/type-name.ts`, pure): one anchored regex, a named
+  group per part (a part's own groups do not shift the parts); a list part
+  is the list's codes less the reserved, longest first; a value list its
+  values, longest first; a miss gives the character and the part
+  (`sequence.length` when text trails).
+- Ruleset: `{type: "type-name", sequence}` on an extended rule, the
+  `type-name` role (`MappingRole`, one per ruleset, exemptable), lint codes
+  `type-name-*`, schema `namePart`. The workbook carries it in «Andre
+  regler» as JSON. `{"id": "type-name", "kind": "extended", "name":
+  "Typenavn", "select": {"entity": {"group": "physicalElement"}}, "check":
+  {"type": "type-name", "sequence": [{"list": "ns3457-8"}, {"text": "."},
+  {"regex": "\\d+"}]}}`
+- Check (`evaluate.ts` `typeNameCheck`): per type Name reached through the
+  selected elements (`typeSubjects`); a type with no Name is `empty`
+  (mangler), one off the scheme `no-match` (avvik), each finding carrying
+  the elements behind the type (`members`), so the board's filter reaches
+  them as for any type finding. Report row: `mapping: "type-name"`,
+  grunnlag per type, `IfcTypeObject`, kilde `Name`. Requirement «Typenavn»
+  in Standardkrav once configured (`whenConfigured`). The fixed
+  `type-name-placeholder` fundamental is unchanged.
+
+Verified: `tsc`, selftest (the POFIN scheme, longest-first lists, a pure
+regex, a pure value list, a hybrid, groups inside a part, the check on a
+synthetic model with members, the report row and requirement, lint
+refusals, schema, JSON and workbook round trips). **Not exercised in a
+browser.**
+
+### POFIN or Egendefinert (2026-10-05)
+
+edkjo: "We could also add "POFIN" as a template where you just say "POFIN"
+as a blanket input and then get assigned the POFIN required properties and
+attributes" · "POFIN vs egendefinert" · "even if you pick POFIN, you should
+be prompted: Gjennomgå/Aksepter oppsett" · "because you might want to seed
+POFIN, but edit one or two things".
+
+- The choice (`start`) leads with «POFIN» and «Egendefinert»; Åpne regelsett
+  and Last ned mal sit under them. «Egendefinert» is the walk as it was (the
+  former «Veiled meg», same action).
+- Engine (`src/engine/pofin-ruleset.ts`, pure): `pofinRuleset()` is what
+  POFIN del 2.1 EIR bygg states and the tool evaluates, in the walk's own
+  rule shapes, each citing its section in `reference`:
+
+  | Item | Rule | POFIN |
+  |---|---|---|
+  | Objekttypenavn | `type-name`, `POFIN_TYPE_NAME` | 3.5.1 |
+  | Systemkode | `system-classification`, `NONS_Reference.RefPriSysOcc`, ns3451 | 3.5.5 |
+  | Forekomst (Funksjonskode's source) | `component-classification`, `NONS_Reference.RefCompOcc`, ns3457-8 | 3.5.3 |
+  | Duplikat objekt | `copy-object`, `NONS_Process.DuplicateOwnedBy`, no values | 3.5.7 |
+  | Prosesstatuskode (MMI) | `progress-code`, `NONS_Process.ProcessStatus`, `codes: []`, `^(\d{3})$` | 3.5.6 |
+  | IFC version | `projectLayer["ifc-schema"].accepted` IFC4, IFC4X3 | IFC-standard |
+
+  Left out: Lokasjon system (Tabell 1: RIV and RIE only, and a rule carries
+  no discipline); Beskrivende navn type (Description on a type object is not
+  readable); Utvendig, Brannmotstand, Akustisk egenskap, U-verdi, Bærende
+  (POFIN gives the classes as examples only); everything with no rule kind
+  (georeferering, mengdeegenskaper, bruttoareal, rom, systemtilhørighet …).
+  No TFM, no floors.
+- «POFIN» lays `withPofin` on the WORKING COPY: the template's rules replace
+  the copy's rules of the same roles, its `ifc-schema` part replaces the
+  copy's, the rest stays (name unless blank, storeys, models, other rules).
+  Opening a ruleset on the choice has no confirm either; nothing is
+  persisted until «Lagre oppsett».
+- Then the `pofin` prompt: one `SummaryRow` (`setup/Walk.tsx`, the summary's
+  row) per item with each model's result, «Gjennomgå» (the walk from the
+  first step, each mapping step pinned to its saved source, so POFIN's, even
+  where the models lack it: `MappingStep pinned`) and «Aksepter oppsett»
+  (`Oppsummering`, which then shows the IFC schema row and counts it).
+- A row of the prompt, or of the summary after «POFIN», opens its step as a
+  detour: the step's answer, «Hopp over» and Forrige return to that screen;
+  the bar leaves the detour. The IFC schema row has no step and no click.
+- The POFIN flag lives in `App` beside the step (the page remounts when the
+  first model lands) and is dropped when Oppsett closes, on «Egendefinert»
+  and on a ruleset opened from the choice.
+
+Verified: `tsc`, selftest (the roles and layer assigned, lint: no error and
+the `schema-accepted-widens` warning for IFC4X3, schema, JSON round trip,
+the check on a synthetic model with a RIV copy, the schema row for IFC4,
+IFC4X3, IFC2X3, `withPofin` on a loaded and a blank copy), and `ids-cli run`
+on KNM_RIV (evaluates; fails, the export carries no NONS sets). The workbook
+round-trips the template (selftest): MMI-koder with no row reads back as
+`codes: []`, the format-only MMI (the walk's default too); the MMI sheet has
+no list column, so a rule placed there never has `codes` absent (2026-10-05).
+**Not exercised in a browser.**
 
 ### The .xlsx workbook (2026-09-28)
 
@@ -2904,7 +3533,8 @@ copy-object exclusions reach the fundamentals as in the browser worker.
   `koder` (`{kode, navn, fase?}`) on the progress-code row;
   `referanseplan` and `toleranse_mm` (`{over, under}`) on `storey-config`.
 - An exempt requirement (`models[].exempt`) is `not_applicable`, `grunn`
-  "does not apply to model X (models[].exempt)", coverage null.
+  "does not apply to model X (models[].exempt)", coverage null. An ignored
+  one (`ignore`) the same, `grunn` "ignored in the setup (ignore)".
 - `state`: a fundamental maps through `verdictOf` (`na` → `not_applicable`).
   A rule keeps its own state. `not_configured` = no home in the IFC standard
   and no project config: `storey-config` with no floor list, and a row per
@@ -2943,7 +3573,7 @@ copy-object exclusions reach the fundamentals as in the browser worker.
 - `funn`: every finding, uncapped. `grunn` is a code, never prose: the
   engine's ReasonCode (yellow and red split into `storey-mismatch-yellow` /
   `-red`), or the rule finding's code (`empty`, `no-match`, `not-in-list`,
-  `no-type`, `duplicate`, `type-usage`, `value`, `requirement`,
+  `reserved`, `level`, `no-type`, `duplicate`, `type-usage`, `value`, `requirement`,
   `occurrence-bounds`), or `material-product`'s (`product-missing`,
   `material-missing`, `material-unusable`, `mengdetype-undecided`).
 - `aapne`: on `material-product` only, the open mengdetype rulings (below).
@@ -3123,6 +3753,32 @@ marker). HI90 says `bad` where this says `warn`.
   listed here with n 0; HI90 omits a classed ruling that touches nothing.
   HI90 says `bad` where this says `warn`.
 
+  **Mengdetype is assessed, not reported** (2026-10-05, edkjo: "it's not
+  really anything to put into the report, other than in the type
+  aggregation as a recommended master unit"). The contract above is
+  unchanged: the mengdetype `kilder`, `gren` and `mengdetype-undecided`
+  findings are still in the JSON, and the verdicts and counts are the same
+  (selftest). The screen and the browser report leave the switch out:
+  `shownSources` (`src/ui/requirements.ts`) drops the `gren: "mengdetype"`
+  sources from the «fra» line on the board and the IDS tab; `shownFinding`
+  shows a `mengdetype-undecided` finding as `empty` without its value in the
+  derivation band and on the type page, so the finding and its count stay;
+  the browser mottakskontroll report (`src/mottakskontroll/html.ts`) prints
+  no «Mengdetype» line on Produkt and Materiale, only the open rulings on a
+  line of their own («åpen»). The Python report
+  (`mottakskontroll/bygg_mottakskontroll.py`) is not changed and still prints
+  both.
+
+  **Ledeenhet in the type ledger.** The Innhold tab's type ledger
+  (`src/ui/types/`) has a Ledeenhet column: per instance, `ledeenhet()`
+  (`standard-sources.ts`, the same table lookups the switch uses) takes the
+  IFC class row when it decides, else the NS 3457 code's row (the first
+  `IfcClassificationReference` in a system naming 3457); the project's
+  mengdetype sources carry no unit and are not read. A type whose instances
+  give different units, or some none, is shown as the ledger's other mixed
+  values are; a type none decides shows «—». Not in `disagreements`. The
+  Typer gallery cards do not show it.
+
 Not in the contract yet: a
 standard-layer cascade for the classification mappings (with no mapping
 configured, NS 3451 and NS 3457 produce no row). A code-lookup rule still
@@ -3223,3 +3879,79 @@ count; distinct values differ only as above. On KNM_ARK / RIV / RIB with
 KNM_RIB is the one model at hand with type-folded rows (3 owners, 8 sets).
 No real model at hand carries a set the loaded ruleset requires, so `krevd`
 is proven on the synthetic graph only.
+
+## Account (konto.skiplum.com)
+
+Sign-in is the Skiplum account platform (`skiplum/internal/platform`, its
+`docs/app-contract.md`), not sprucelab, not Supabase. Base URL: the Vite env
+`VITE_KONTO_URL`, default production `https://konto.skiplum.com`; staging is
+`VITE_KONTO_URL=https://test.konto.skiplum.com`. `kontoBase` refuses anything
+but an https origin (http only on localhost), and every call goes to that one
+origin with `credentials: "include"`.
+
+- `src/account/konto.ts` (pure, `fetch` passed in, selftested): `me()` =
+  `GET /api/me`; 401 is signed out, a network/CORS failure, a non-2xx or a
+  body off the contract is `unavailable` (not signed out). The body is read
+  as untrusted: only `user.{id,email,name}` and the owned org's `id` and
+  `hosted_state`, type-checked; the name renders as text. Sign-in is a link
+  to `/api/continue?to=<this page>` (`target="_top"`: the platform's pages
+  cannot be framed inside the skiplum.com embed). Sign-out is
+  `POST /api/auth/sign-out` (JSON `{}`).
+- `src/account/useAccount.ts`: asks once on load and on every window focus,
+  never awaited before the first render. Unknown until it answers.
+- `AccountControl` (`src/ui/AppBar.tsx`), on both bars next to Oppsett:
+  signed out «Logg inn», signed in the name (else e-mail) and «Logg ut»,
+  unavailable nothing.
+- The cookie is the platform's (`__Host-`, HttpOnly). Nothing here reads,
+  stores or logs a token or a cookie. CSRF on the platform = the Origin
+  allowlist plus a JSON content type on writes; a browser `fetch` from an
+  allowlisted origin carries both, there is no token.
+
+Unverified: nothing has run against the real platform or in a browser. Live
+it needs, on the platform side: this app's origin in `ALLOWED_ORIGINS`
+(`wrangler.jsonc`, per environment; it is also Better Auth's
+`trustedOrigins`, which sign-out checks), and the origin registered for
+`ifc-check` in `app_origin` (a migration, like `sql/006_app_origins.sql`);
+until then `/api/continue` answers 400.
+
+### The saved ruleset follows the account
+
+Why (edkjo): a returning user sets the project up once and then uses the tool
+as a quick report, on any device, without the walk again.
+
+Only when signed in AND the org's `hosted_state` is true
+(`src/account/hosted-ruleset.ts`, pure, selftested against an in-memory
+stand-in of the platform's PUT semantics). Signed out, no hosted state, or
+the platform unavailable: exactly the browser copy (`saved-ruleset.ts`), as
+before.
+
+- Address: tool `ifc-check` (registered app id), kind `ruleset`, key = the
+  saved file name (`rulesetKey`, else `default`), org-wide (no `?project=`).
+  `data` = the browser copy's own row (`savedRow`: format, fileName, ruleset).
+  Never a model, never a result. Several configs can coexist under one
+  account; with several, the most recently updated (`updatedAt`) loads.
+  There is no chooser.
+- Sign-in (`syncOnSignIn`, once per user on the page): the browser copy, if
+  any, is `PUT` with `ifAbsent: true` (the account's document under that key
+  wins and is not overwritten), then `GET …/state?tool=ifc-check&kind=ruleset`
+  and the newest goes on screen as the browser copy does on load, and into
+  the browser copy. A cold device (nothing local) lands with it in place.
+  Unless the ruleset was touched since the page opened (`touched`: a file
+  loaded, an Oppsett edit, «Fjern», a save): then the screen is left alone
+  and the next save writes over the account's copy.
+- «Lagre oppsett» (`saveToAccount`): the browser copy first, as before, then
+  `PUT` with the known version as `baseVersion` (none known: create). 409
+  (version conflict, or exists) and 404 on an update re-read the document and
+  write the user's edit over it, two re-reads at most. 402 (no hosted state,
+  quota), 403, 413 (and anything over 1 MB, not sent), or the platform
+  unreachable: saved locally only, the platform's `status error` shown in the
+  red error band (`accountError`), the same band as a ruleset error.
+- «Fjern» already meant "does not come back on the next load"; signed in it
+  also `DELETE`s the account's document on screen (`accountKey`), since the
+  next load would otherwise bring it back. With several configs the next
+  newest then loads.
+
+Unverified: nothing ran against the real platform or in a browser. On the
+platform side it needs, beyond the sign-in list above: `ifc-check` active in
+`app` (seeded by `sql/003_apps.sql`), and an account whose effective plan has
+`hosted_state` (a paid plan or a client grant).

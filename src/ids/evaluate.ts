@@ -23,8 +23,10 @@
 
 import { entityNameValue } from "./emit.ts";
 import { isEnabled } from "./export.ts";
-import { copyVerdict, everyOwnerName, modelFact, modelLabel, ruleRole } from "./models.ts";
+import { IGNORED_REASON, copyVerdict, everyOwnerName, modelFact, modelLabel, roleRule, ruleRole, storeyPolicy } from "./models.ts";
 import { CODE_LISTS, CODE_LIST_IDS, type CodeList } from "../codelists/index.ts";
+import { agrees, fitsPart, tfmMatcher } from "../engine/tfm.ts";
+import { matchStoreys, resolveStoreyRules } from "../engine/storey-config.ts";
 import type {
   ModelClassification,
   ModelGraph,
@@ -51,7 +53,11 @@ import type {
   Rule,
   Ruleset,
   Selector,
+  TfmCheck,
+  TfmPart,
+  TypeNameCheck,
 } from "./types.ts";
+import { nameMatcher, partName } from "../engine/type-name.ts";
 
 export type ResultState = "pass" | "fail" | "not_applicable" | "not_evaluable";
 
@@ -65,7 +71,7 @@ export interface Finding {
    *  elements that use it, so a filter on the finding reaches the model. */
   members?: string[];
   /** Stable key for why it failed, so a consumer branches on it rather than
-   *  on `reason`: `empty` · `no-match` · `not-in-list` · `reserved` (code-lookup),
+   *  on `reason`: `empty` · `no-match` · `not-in-list` · `reserved` · `level` (code-lookup),
    *  `no-type`, `duplicate`, `type-usage`, `value` (model-metadata),
    *  `requirement` (an ids rule), `occurrence-bounds`. */
   code?: string;
@@ -105,6 +111,35 @@ export interface RuleResult {
   /** Every distinct value read, uncollapsed, most frequent first. Same
    *  checks as `coverage`. */
   values?: ValueCount[];
+  /** The tfm check only: per part of its sequence, what the part was
+   *  compared against and how the elements whose string parsed came out. */
+  tfm?: TfmPartTally[];
+}
+
+/** What a bound TFM part reads on the element: a mapping rule's value, the
+ *  element's storey as a level of `storeys`, or the Lokasjon binding. */
+export type TfmBinding = "system-classification" | "component-classification" | "storeys" | "Lokasjon";
+
+/** Why a part is checked for shape only. `no-binding`: the part has no
+ *  value of the element's to agree with (Løpenummer, Komp.nr, ...).
+ *  `unbound`: it would have one, but the rule, setup or binding it reads is
+ *  absent, off or not evaluable. `not-exposed`: the parsed graph does not
+ *  carry it (Rom: elements contained in a space are not reported).
+ *  `not-comparable`: no element's bound value takes the part's form. */
+export type TfmShapeOnly = "no-binding" | "unbound" | "not-exposed" | "not-comparable";
+
+export interface TfmPartTally {
+  /** Index into the sequence. */
+  index: number;
+  part: TfmPart;
+  binding: TfmBinding | null;
+  /** Set when the part is checked for shape only; the counts are then 0. */
+  shapeOnly?: TfmShapeOnly;
+  /** Over the elements whose string parsed: agreeing, disagreeing, and
+   *  with no bound value to compare. */
+  agree: number;
+  disagree: number;
+  unknown: number;
 }
 
 export interface ModelResult {
@@ -128,6 +163,22 @@ export interface ModelResult {
  *  report row. */
 export function exemptReason(label: string): string {
   return `does not apply to model ${label} (models[].exempt)`;
+}
+
+/** The requirements that do not apply to this model, by report row id (a
+ *  REQUIREMENT_ID, a mapping role or a non-mapping rule's id), each with its
+ *  reason: the setup's `ignore`, on every model, then the model's own
+ *  `exempt`. One lookup for the evaluator, the checks and the report, so an
+ *  ignored and an exempt requirement come out the same way. */
+export function notApplicable(ruleset: Ruleset | null | undefined, fileName: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const id of ruleset?.ignore ?? []) out.set(id, IGNORED_REASON);
+  const exempt = modelFact(ruleset, fileName)?.exempt ?? [];
+  if (exempt.length > 0) {
+    const reason = exemptReason(modelLabel(fileName));
+    for (const id of exempt) if (!out.has(id)) out.set(id, reason);
+  }
+  return out;
 }
 
 export interface EvaluateOptions {
@@ -180,6 +231,19 @@ function matchesValue(constraint: IdsValue, value: string | null): boolean {
   if (value === null) return false;
   if (typeof constraint === "string") return constraint === value;
   return matchesRestriction(constraint.restriction, value);
+}
+
+/** An IDS value constraint against one value read as text, as the
+ *  evaluator compares a string-typed property. Null when the constraint
+ *  cannot be used here (a pattern JavaScript refuses). For a list of values
+ *  shown beside a requirement (Oppsett), not for the verdict. */
+export function idsValueMatches(constraint: IdsValue, value: string): boolean | null {
+  try {
+    return matchesValue(constraint, value);
+  } catch (error) {
+    if (error instanceof Unsupported) return null;
+    throw error;
+  }
 }
 
 /** How a property value compares, by the IFC type it was written as.
@@ -1075,14 +1139,18 @@ function sourceLabel(source: CodeSource): string {
 /** What a code-lookup checks codes against: a bundled list, or the project's
  *  own `values`. One code path for both, so the findings read the same.
  *  On the progress-code (MMI) rule an empty project list checks the format
- *  alone: every code the Uttrekk takes out is in it. */
+ *  alone: every code the Uttrekk takes out is in it.
+ *  `shallow`: a listed code below the rule's `minLevel` (NS 3451 only; a
+ *  code's level is its number of digits). Never true without `minLevel`. */
 export function resolveLookup(check: CodeLookupCheck, role?: CodeLookupRole | null): {
   label: string;
   has: (code: string) => boolean;
   reserved: (code: string) => boolean;
+  shallow: (code: string) => boolean;
+  minLevel?: number;
 } {
   if (role === "progress-code" && check.codes !== undefined && check.codes.length === 0) {
-    return { label: `the format ${check.extract} (no codes listed)`, has: () => true, reserved: () => false };
+    return { label: `the format ${check.extract} (no codes listed)`, has: () => true, reserved: () => false, shallow: () => false };
   }
   if (check.codes !== undefined) {
     const allowed = new Set(check.codes.map((c) => c.code));
@@ -1090,6 +1158,7 @@ export function resolveLookup(check: CodeLookupCheck, role?: CodeLookupRole | nu
       label: `the project's codes (${check.codes.map((c) => c.code).join(", ")})`,
       has: (c) => allowed.has(c),
       reserved: () => false,
+      shallow: () => false,
     };
   }
   const list =
@@ -1102,7 +1171,14 @@ export function resolveLookup(check: CodeLookupCheck, role?: CodeLookupRole | nu
     );
   }
   const reserved = new Set(list.reserved ?? []);
-  return { label: list.meta.label, has: (c) => Object.hasOwn(list.codes, c), reserved: (c) => reserved.has(c) };
+  const minLevel = check.list === "ns3451" && check.minLevel !== undefined ? check.minLevel : undefined;
+  return {
+    label: list.meta.label,
+    has: (c) => Object.hasOwn(list.codes, c),
+    reserved: (c) => reserved.has(c),
+    shallow: (c) => minLevel !== undefined && c.length < minLevel,
+    ...(minLevel !== undefined ? { minLevel } : {}),
+  };
 }
 
 function codeLookup(
@@ -1166,6 +1242,7 @@ function codeLookup(
   let noMatch = 0;
   let unknown = 0;
   let reservedHits = 0;
+  let shallowHits = 0;
   const findings: Finding[] = [];
   const tally = new Map<string | null, ValueCount>();
   for (const subject of subjects) {
@@ -1190,6 +1267,10 @@ function codeLookup(
         reservedHits += 1;
         reason = `code "${code}" from ${label} "${value}" is reserved in ${listLabel}`;
         why = "reserved";
+      } else if (lookup.shallow(code)) {
+        shallowHits += 1;
+        reason = `code "${code}" from ${label} "${value}" is level ${code.length}; ${listLabel} level ${lookup.minLevel} or deeper is required`;
+        why = "level";
       }
     }
     countValue(
@@ -1227,12 +1308,15 @@ function codeLookup(
     findings: cap(findings, maxFindings),
     detail:
       `${subjects.length - findings.length} of ${subjects.length} ${noun} carry a code from ` +
-      `${listLabel}; ${missing} empty, ${noMatch} no match, ${unknown} not in the list` +
-      (reservedHits > 0 ? `, ${reservedHits} reserved` : ""),
+      `${listLabel}` +
+      (lookup.minLevel !== undefined ? ` at level ${lookup.minLevel} or deeper` : "") +
+      `; ${missing} empty, ${noMatch} no match, ${unknown} not in the list` +
+      (reservedHits > 0 ? `, ${reservedHits} reserved` : "") +
+      (shallowHits > 0 ? `, ${shallowHits} below level ${lookup.minLevel}` : ""),
     notes: notes.length ? notes : undefined,
     coverage: {
       met: subjects.length - findings.length,
-      deviating: noMatch + unknown + reservedHits,
+      deviating: noMatch + unknown + reservedHits + shallowHits,
       missing,
       sourceHits: subjects.length - missing,
     },
@@ -1326,7 +1410,8 @@ function copyObjectFilter(
   if (!rule || !isEnabled(rule) || rule.check.type !== "copy-object") return null;
   const check = rule.check;
   const base = { ruleId: rule.id, ruleName: rule.name, kind: rule.kind } as const;
-  if (modelFact(ruleset, modelName)?.exempt?.includes("copy-object")) {
+  const notApplicableReason = notApplicable(ruleset, modelName).get("copy-object");
+  if (notApplicableReason !== undefined) {
     return {
       rule,
       excluded: new Set(),
@@ -1336,8 +1421,8 @@ function copyObjectFilter(
         applicable: 0,
         failed: 0,
         findings: [],
-        detail: "exempt",
-        reason: exemptReason(modelLabel(modelName)),
+        detail: notApplicableReason === IGNORED_REASON ? "ignored" : "exempt",
+        reason: notApplicableReason,
       },
     };
   }
@@ -1392,6 +1477,365 @@ function copyObjectFilter(
   }
 }
 
+/* -------------------------------------------------------------------- TFM */
+
+/** The element's own values for a bound part, or null when it has none.
+ *  Several when a mapping rule reads a code out of a value: the code, then
+ *  the value. */
+type BoundReader = (product: ModelProduct) => string[] | null;
+
+/** Which part reads what (types.ts `TfmCheck`). Rom would read the
+ *  element's space, which the parsed graph does not carry. */
+const PART_BINDING: Partial<Record<TfmPart, TfmBinding>> = {
+  Systemkode: "system-classification",
+  Komponent: "component-classification",
+  Etasje: "storeys",
+  Lokasjon: "Lokasjon",
+};
+
+/** A mapping rule's reading of one element, by the rule's own source,
+ *  target and Uttrekk. Null when the rule is absent, off or cannot run. */
+function mappingReader(
+  ruleset: Ruleset,
+  role: "system-classification" | "component-classification",
+  index: ModelIndex,
+): BoundReader | null {
+  const rule = roleRule(ruleset, role);
+  if (!rule || rule.check.type !== "code-lookup") return null;
+  const check = rule.check;
+  let regex: RegExp;
+  try {
+    regex = compileExtract(check.extract);
+  } catch {
+    return null;
+  }
+  const byType = (check.target ?? "occurrence") === "type";
+  if (byType && !("attribute" in check.source && check.source.attribute === "Name")) return null;
+  return (product) => {
+    const raw = byType ? (product.typed ? product.type_name : null) : codeValue(check.source, product, index).value;
+    if (raw === null || raw === "") return null;
+    const code = regex.exec(raw)?.[1];
+    return code && code !== raw ? [code, raw] : [raw];
+  };
+}
+
+/** The element's storey as a level of `storeys`: the storey it is in,
+ *  matched the way `storey-config` matches it (the model's plane and
+ *  tolerance). Only a storey that IS a level gives one; a storey off the
+ *  table, or off by name or elevation, gives none. */
+function storeyReader(
+  ruleset: Ruleset,
+  graph: ModelGraph,
+  summary: ModelSummary,
+  modelName: string,
+  byGuid: Map<string, ModelProduct>,
+  index: ModelIndex,
+): BoundReader | "unbound" | "not-exposed" {
+  const setup = ruleset.storeys;
+  const policy = storeyPolicy(ruleset, modelName);
+  if (!setup || !policy || !Array.isArray(setup.levels) || setup.levels.length === 0) return "unbound";
+  if (!summary.unit_resolved || graph.storeys.some((s) => s.elevation === undefined)) return "not-exposed";
+  const storeys = graph.storeys.map((s) => ({ guid: s.guid, name: s.name, elevation: s.elevation ?? null }));
+  const { rules } = resolveStoreyRules(policy, storeys, summary.unit_scale, setup.levels);
+  const levelOf = new Map<string, string>();
+  for (const m of matchStoreys(storeys, summary.unit_scale, setup.levels, rules)) {
+    if (m.config !== null && (m.state === "match" || m.state === "duplicate" || m.state === "whitespace")) {
+      levelOf.set(m.storey.guid, setup.levels[m.config].name);
+    }
+  }
+  return (product) => {
+    const storey = product.storey_guid ?? containerOf(product, byGuid, index);
+    const level = storey === undefined || storey === null ? undefined : levelOf.get(storey);
+    return level === undefined ? null : [level];
+  };
+}
+
+/** One element a tfm check judges, with every finding it gives. */
+interface TfmSubject {
+  guid: string;
+  entity: string;
+  name: string | null;
+  value: string | null;
+  state: ValueCount["state"];
+  findings: Finding[];
+}
+
+const PART_SLUG: Partial<Record<TfmPart, string>> = {
+  Systemkode: "systemkode",
+  Komponent: "komponent",
+  Etasje: "etasje",
+  Lokasjon: "lokasjon",
+};
+
+/** Every selected element's TFM string, its shape and, per bound part, its
+ *  agreement; and per part, the tally. */
+function tfmSubjects(
+  check: TfmCheck,
+  select: Selector,
+  products: ModelProduct[],
+  byGuid: Map<string, ModelProduct>,
+  index: ModelIndex,
+  ruleset: Ruleset,
+  graph: ModelGraph,
+  summary: ModelSummary,
+  modelName: string,
+): { subjects: TfmSubject[]; parts: TfmPartTally[]; extras: number } {
+  if ("material" in check.source) throw new Unsupported("a TFM string is not a material name");
+  const matcher = tfmMatcher(check.sequence);
+  const label = sourceLabel(check.source);
+
+  // Per part token: its binding and reader, or why it has none.
+  type PartSlot = { tally: TfmPartTally; read: BoundReader | null; fits: number; unreachable: boolean };
+  const slots: PartSlot[] = [];
+  check.sequence.forEach((token, i) => {
+    if (!("part" in token)) return;
+    const binding = PART_BINDING[token.part] ?? null;
+    const tally: TfmPartTally = { index: i, part: token.part, binding, agree: 0, disagree: 0, unknown: 0 };
+    let read: BoundReader | null = null;
+    if (token.part === "Rom") tally.shapeOnly = "not-exposed";
+    else if (binding === null) tally.shapeOnly = "no-binding";
+    else if (binding === "storeys") {
+      const r = storeyReader(ruleset, graph, summary, modelName, byGuid, index);
+      if (typeof r === "string") tally.shapeOnly = r;
+      else read = r;
+    } else if (binding === "Lokasjon") {
+      const source = check.bindings?.Lokasjon;
+      if (source === undefined || "material" in source) tally.shapeOnly = "unbound";
+      else
+        read = (p) => {
+          const v = codeValue(source, p, index).value;
+          return v === null || v === "" ? null : [v];
+        };
+    } else {
+      read = mappingReader(ruleset, binding, index);
+      if (read === null) tally.shapeOnly = "unbound";
+    }
+    slots.push({ tally, read, fits: 0, unreachable: false });
+  });
+
+  // First pass: read and parse; keep each comparison for the second.
+  type Compared = { slot: PartSlot; segment: string; bound: string[] };
+  let extras = 0;
+  const read = products
+    .filter((p) => selects(select, p, byGuid, index, ruleset.ifcVersions))
+    .map((p) => {
+      const got = codeValue(check.source, p, index);
+      if (got.extra > 0) extras += 1;
+      const value = got.value === "" ? null : got.value;
+      const parsed = value === null ? null : matcher.parse(value);
+      const compared: Compared[] = [];
+      if (parsed?.ok) {
+        for (const slot of slots) {
+          if (slot.read === null) continue;
+          let bound: string[] | null;
+          try {
+            bound = slot.read(p);
+          } catch (error) {
+            if (!(error instanceof Unsupported)) throw error;
+            slot.unreachable = true;
+            bound = null;
+          }
+          const segment = parsed.segments[slot.tally.index].text;
+          if (bound === null) {
+            slot.tally.unknown += 1;
+            continue;
+          }
+          const token = check.sequence[slot.tally.index] as { part: TfmPart; digits?: number };
+          if (bound.some((b) => fitsPart(token, b))) slot.fits += 1;
+          compared.push({ slot, segment, bound });
+        }
+      }
+      return { p, value, parsed, compared };
+    });
+
+  // A bound part none of whose values takes its form, or whose source
+  // could not be read, is no comparison: shape only.
+  for (const slot of slots) {
+    if (slot.read === null) continue;
+    if (slot.unreachable) slot.tally.shapeOnly = "unbound";
+    else if (slot.fits === 0 && slot.tally.unknown < read.filter((r) => r.parsed?.ok).length) slot.tally.shapeOnly = "not-comparable";
+    if (slot.tally.shapeOnly !== undefined) slot.tally.unknown = 0;
+  }
+
+  const subjects = read.map(({ p, value, parsed, compared }): TfmSubject => {
+    const base = { guid: p.guid, entity: p.entity, name: p.name, value };
+    if (value === null) {
+      return { ...base, state: "missing", findings: [{ ...base, reason: `${label} is empty`, code: "empty", value: null }] };
+    }
+    if (parsed === null || !parsed.ok) {
+      const at = parsed === null ? 0 : parsed.at;
+      const token = parsed === null ? undefined : check.sequence[parsed.token];
+      const wanted =
+        token === undefined ? "the end" : "part" in token ? token.part : "sep" in token ? `"${token.sep}"` : `"${token.text}"`;
+      return {
+        ...base,
+        state: "deviating",
+        findings: [{ ...base, reason: `${label} "${value}" leaves the sequence at character ${at + 1}, where ${wanted} follows`, code: "no-match" }],
+      };
+    }
+    const findings: Finding[] = [];
+    for (const { slot, segment, bound } of compared) {
+      if (slot.tally.shapeOnly !== undefined) continue;
+      if (bound.some((b) => agrees(segment, b))) {
+        slot.tally.agree += 1;
+        continue;
+      }
+      slot.tally.disagree += 1;
+      const part = slot.tally.part;
+      findings.push({
+        ...base,
+        reason: `${part} "${segment}" in ${label} "${value}" is not the element's ${slot.tally.binding} value "${bound[bound.length - 1]}"`,
+        code: `disagree-${PART_SLUG[part] ?? part}`,
+      });
+    }
+    return { ...base, state: findings.length > 0 ? "deviating" : "ok", findings };
+  });
+  return { subjects, parts: slots.map((s) => s.tally), extras };
+}
+
+function tfmCheck(
+  check: TfmCheck,
+  select: Selector,
+  products: ModelProduct[],
+  byGuid: Map<string, ModelProduct>,
+  index: ModelIndex,
+  ruleset: Ruleset,
+  graph: ModelGraph,
+  summary: ModelSummary,
+  modelName: string,
+  notes: string[],
+  maxFindings: number,
+): Omit<RuleResult, "ruleId" | "ruleName" | "kind"> {
+  const { subjects, parts, extras } = tfmSubjects(check, select, products, byGuid, index, ruleset, graph, summary, modelName);
+  const label = sourceLabel(check.source);
+  if (extras > 0) {
+    notes.push(`${extras} of ${subjects.length} objects carry more than one value for ${label}; the first in file order was used`);
+  }
+  if (subjects.length === 0) {
+    return {
+      state: "not_applicable",
+      applicable: 0,
+      failed: 0,
+      findings: [],
+      detail: "no elements matched the selection",
+      notes: notes.length ? notes : undefined,
+      tfm: parts,
+    };
+  }
+  const tally = new Map<string | null, ValueCount>();
+  let missing = 0;
+  let offSequence = 0;
+  let disagreeing = 0;
+  const findings: Finding[] = [];
+  for (const s of subjects) {
+    const row = tally.get(s.value);
+    if (!row) tally.set(s.value, { value: s.value, n: 1, state: s.state });
+    else {
+      row.n += 1;
+      // One string, several elements: the worst reading of it.
+      if (s.state !== "ok" && row.state === "ok") row.state = s.state;
+    }
+    if (s.state === "missing") missing += 1;
+    else if (s.findings.some((f) => f.code === "no-match")) offSequence += 1;
+    else if (s.state === "deviating") disagreeing += 1;
+    findings.push(...s.findings);
+  }
+  const failed = missing + offSequence + disagreeing;
+  return {
+    state: failed === 0 ? "pass" : "fail",
+    applicable: subjects.length,
+    failed,
+    findings: cap(findings, maxFindings),
+    detail:
+      `${subjects.length - failed} of ${subjects.length} elements carry a TFM of the sequence that agrees where bound; ` +
+      `${missing} empty, ${offSequence} off the sequence, ${disagreeing} disagree`,
+    notes: notes.length ? notes : undefined,
+    coverage: { met: subjects.length - failed, deviating: offSequence + disagreeing, missing, sourceHits: subjects.length - missing },
+    values: sortedValues(tally),
+    tfm: parts,
+  };
+}
+
+/** The type-name check (types.ts `TypeNameCheck`): each type Name reached
+ *  through the selected elements (`typeSubjects`, so a type nothing selected
+ *  uses is not read) against the scheme. A type with no Name is missing; a
+ *  Name off the scheme deviates, its finding naming the part it leaves the
+ *  scheme at and carrying the elements behind it. Counted per type. */
+function typeNameCheck(
+  check: TypeNameCheck,
+  select: Selector,
+  products: ModelProduct[],
+  summary: ModelSummary,
+  byGuid: Map<string, ModelProduct>,
+  index: ModelIndex,
+  ruleset: Ruleset,
+  notes: string[],
+  maxFindings: number,
+): Omit<RuleResult, "ruleId" | "ruleName" | "kind"> {
+  let matcher: ReturnType<typeof nameMatcher>;
+  try {
+    matcher = nameMatcher(check.sequence);
+  } catch (error) {
+    throw new Unsupported(`the type name scheme does not compile: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const subjects = typeSubjects(select, products, { attribute: "Name" }, byGuid, index, ruleset.ifcVersions);
+  const declared = summary.tables?.type_objects?.rows;
+  notes.push(
+    `${subjects.length} type names reached through the selected elements` +
+      (declared === undefined ? "" : `; the file declares ${declared} type objects`),
+  );
+  if (subjects.length === 0) {
+    return {
+      state: "not_applicable",
+      applicable: 0,
+      failed: 0,
+      findings: [],
+      detail: "no typed element matched the selection",
+      notes,
+    };
+  }
+  const tally = new Map<string | null, ValueCount>();
+  const findings: Finding[] = [];
+  let missing = 0;
+  let off = 0;
+  for (const subject of subjects) {
+    const value = subject.value;
+    if (value === null || value === "") {
+      missing += 1;
+      countValue(tally, null, "missing");
+      findings.push({ guid: "-", entity: subject.entity, name: null, reason: "the type has no Name", code: "empty", value: null, members: subject.members });
+      continue;
+    }
+    const parsed = matcher.parse(value);
+    countValue(tally, value, parsed.ok ? "ok" : "deviating");
+    if (parsed.ok) continue;
+    off += 1;
+    const part = check.sequence[parsed.part];
+    findings.push({
+      guid: "-",
+      entity: subject.entity,
+      name: value,
+      reason:
+        `type Name "${value}" leaves the scheme at character ${parsed.at}` +
+        (part ? `: ${partName(part)} does not follow` : ": text trails"),
+      code: "no-match",
+      value,
+      members: subject.members,
+    });
+  }
+  const failed = missing + off;
+  return {
+    state: failed === 0 ? "pass" : "fail",
+    applicable: subjects.length,
+    failed,
+    findings: cap(findings, maxFindings),
+    detail: `${subjects.length - failed} of ${subjects.length} types carry a Name of the scheme; ${missing} without a Name, ${off} off the scheme`,
+    notes,
+    coverage: { met: subjects.length - failed, deviating: off, missing, sourceHits: subjects.length - missing },
+    values: sortedValues(tally),
+  };
+}
+
 /* ------------------------------------------------ per-object code reading */
 
 /** One object a code-lookup rule judges, with what it read and how it was
@@ -1419,11 +1863,34 @@ export function codeLookupSubjects(
   rule: ExtendedRule,
   graph: ModelGraph,
   modelName: string,
+  /** The tfm check's Etasje reads storey elevations in the file's unit;
+   *  without a summary that part reads nothing. */
+  summary?: ModelSummary,
 ): CodeLookupSubject[] {
   const allProducts = selectableProducts(graph);
   const byGuid = new Map(allProducts.map((p) => [p.guid, p]));
   const index = buildIndex(graph);
   const select = rule.select ?? {};
+  if (rule.check.type === "tfm") {
+    // The string read and how the element came out, shape and agreement
+    // together, as the rule's value tally has it. No code is extracted.
+    const filter = copyObjectFilter(ruleset, allProducts, byGuid, index, modelName);
+    const products =
+      filter && filter.excluded.size > 0 ? allProducts.filter((p) => !filter.excluded.has(p.guid)) : allProducts;
+    const unitless: ModelSummary = {
+      schema: graph.schema,
+      length_unit: "",
+      unit_scale: 1,
+      unit_resolved: false,
+      authoring_app: null,
+      project_name: null,
+      duplicate_step_ids: 0,
+      products: products.length,
+    };
+    return tfmSubjects(rule.check, select, products, byGuid, index, ruleset, graph, summary ?? unitless, modelName).subjects.map(
+      (s) => ({ guid: s.guid, entity: s.entity, value: s.value, code: null, state: s.state }),
+    );
+  }
   if (rule.check.type === "copy-object") {
     // Every value read, as its tally has it: judged nowhere, `deviating` only
     // for a value the project names nowhere. `code` is the verdict.
@@ -1487,6 +1954,8 @@ function evaluateRule(
   index: ModelIndex,
   ruleset: Ruleset,
   maxFindings: number,
+  graph: ModelGraph,
+  modelName: string,
 ): RuleResult {
   const base = {
     ruleId: rule.id,
@@ -1537,6 +2006,20 @@ function evaluateRule(
           sourceHits: value === null ? 0 : 1,
         },
         values: [{ value, n: 1, state: ok ? "ok" : value === null ? "missing" : "deviating" }],
+      };
+    }
+
+    if (rule.kind === "extended" && rule.check.type === "tfm") {
+      return {
+        ...base,
+        ...tfmCheck(rule.check, rule.select ?? {}, products, byGuid, index, ruleset, graph, summary, modelName, notes, maxFindings),
+      };
+    }
+
+    if (rule.kind === "extended" && rule.check.type === "type-name") {
+      return {
+        ...base,
+        ...typeNameCheck(rule.check, rule.select ?? {}, products, summary, byGuid, index, ruleset, notes, maxFindings),
       };
     }
 
@@ -1784,7 +2267,8 @@ export function evaluateRuleset(
       ? allProducts.filter((p) => !filter.excluded.has(p.guid))
       : allProducts;
   const exempt = modelFact(ruleset, modelName)?.exempt ?? [];
-  const isExempt = (rule: Rule) => exempt.includes(ruleRole(rule) ?? rule.id);
+  const off = notApplicable(ruleset, modelName);
+  const offReason = (rule: Rule) => off.get(ruleRole(rule) ?? rule.id);
 
   // IDS rules also select the declared type objects (`typeObjectRows`). The
   // extended rules keep the element universe they always had: a code-lookup
@@ -1797,7 +2281,7 @@ export function evaluateRuleset(
     .map((rule): RuleResult =>
       filter && rule === filter.rule
         ? filter.result
-        : isExempt(rule)
+        : offReason(rule) !== undefined
           ? {
               ruleId: rule.id,
               ruleName: rule.name,
@@ -1806,10 +2290,10 @@ export function evaluateRuleset(
               applicable: 0,
               failed: 0,
               findings: [],
-              detail: "exempt",
-              reason: exemptReason(modelLabel(modelName)),
+              detail: offReason(rule) === IGNORED_REASON ? "ignored" : "exempt",
+              reason: offReason(rule)!,
             }
-          : evaluateRule(rule, rule.kind === "ids" ? withTypes : products, summary, byGuid, index, ruleset, maxFindings),
+          : evaluateRule(rule, rule.kind === "ids" ? withTypes : products, summary, byGuid, index, ruleset, maxFindings, graph, modelName),
     );
   const counts: Record<ResultState, number> = {
     pass: 0,
