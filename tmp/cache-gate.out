@@ -1,0 +1,40 @@
+ok    the record is written
+ok    the record reads back
+ok    summary identical
+ok    graph identical
+ok    file name, size and parse time identical
+ok    format integer is 1
+ok    every batch came back
+ok    shift and budget identical
+ok    every positions / indices buffer is byte-identical, and its metadata with it
+ok    the same file hashes to the same pre-parse key
+ok    a re-dropped file finds its record without a parse
+ok    a different file is a miss
+ok    the board round-trips in order, with ids
+ok    a board entry with no record is a miss
+ok    a record from another format is a miss
+ok    and is dropped rather than left to be read again
+ok    the cache holds at most 12 entries (holds 12)
+ok    the least recently used entry was evicted first
+ok    and then the next one
+ok    the newest entry is still there
+ok    the evicted entry's pre-parse key went with it
+ok    the budget of an oversized model exceeds the ceiling
+ok    an entry that cannot coexist with the ceiling is refused, not stored
+ok    the listing holds every stored entry (12)
+ok    the listing is newest first and carries the stored name and product count
+ok    the listing is ordered by last use
+ok    a meta row without listing fields is filled in from its record
+ok    clearing the cache empties it
+ok    and empties the board record with it
+
+model            KNM_RIB.ifc  (11,261,547 bytes on disk)
+schema           IFC2X3
+cache_key        d4f22262414b056a
+pre-parse key    full:11261547:6ebf0dd42208ce912edb5078ec156bfe91f761e7356d003a020ace377d890347
+parse            272 ms
+elements         851 products, 851 meshed
+geometry         60,079 vertices, 73,386 faces, 4 batches
+stored           1,601,580 bytes of typed arrays (180,237 floats, 220,158 uint32)
+                 + 489,789 bytes graph JSON, 184,604 bytes mesh metadata, 2,225 bytes summary
+                 = 2,278,198 bytes measured; the cache budgets it at 2,410,812

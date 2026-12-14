@@ -1,0 +1,11 @@
+{
+  "formatVersion": 1,
+  "name": "KNM floors TEST (BEP 6.5 placeholders, not authoritative)",
+  "ifcVersions": ["IFC2X3", "IFC4"],
+  "storeys": [
+    { "name": "KNM_Tak", "elevation": 242.0 },
+    { "name": "KNM_Plan 1", "elevation": 122.0 },
+    { "name": "KNM_Plan U1", "elevation": 118.0 }
+  ],
+  "rules": []
+}

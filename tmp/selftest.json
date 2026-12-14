@@ -1,0 +1,220 @@
+{
+  "command": "selftest",
+  "ok": true,
+  "assertions": [
+    {
+      "name": "sample lints clean",
+      "expected": "0 errors",
+      "actual": "0 errors",
+      "ok": true
+    },
+    {
+      "name": "shipped ruleset.schema.json is current",
+      "expected": "current",
+      "actual": "current",
+      "ok": true
+    },
+    {
+      "name": "sample validates against the JSON Schema",
+      "expected": "valid",
+      "actual": "valid",
+      "ok": true
+    },
+    {
+      "name": "JSON Schema rejects: unknown rule key",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "JSON Schema rejects: cardinality on an applicability facet",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "JSON Schema rejects: entity with both classes and group",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "JSON Schema rejects: lower-case dataType",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "examples/knm.ruleset.json lints clean and validates",
+      "expected": "0 errors / valid",
+      "actual": "0 errors / valid",
+      "ok": true
+    },
+    {
+      "name": "lint rejects: one mapping on two rules",
+      "expected": "mapping-duplicate",
+      "actual": "mapping-duplicate",
+      "ok": true
+    },
+    {
+      "name": "lint rejects: a classification mapping without a list",
+      "expected": "mapping-list",
+      "actual": "mapping-list",
+      "ok": true
+    },
+    {
+      "name": "lint rejects: a code-lookup with both list and values",
+      "expected": "code-list-shape",
+      "actual": "code-list-shape",
+      "ok": true
+    },
+    {
+      "name": "lint rejects: an empty values list",
+      "expected": "code-values-empty",
+      "actual": "code-values-empty",
+      "ok": true
+    },
+    {
+      "name": "lint rejects: a copy-object mapping with an empty values list",
+      "expected": "code-values-empty",
+      "actual": "code-values-empty",
+      "ok": true
+    },
+    {
+      "name": "JSON Schema rejects: code-lookup with neither list nor values",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "lint accepts: copy-object in boolean mode",
+      "expected": "0 errors",
+      "actual": "0 errors",
+      "ok": true
+    },
+    {
+      "name": "lint accepts: copy-object with a discipline-code list",
+      "expected": "0 errors",
+      "actual": "0 errors",
+      "ok": true
+    },
+    {
+      "name": "values lookup: in list passes, outside list and empty fail",
+      "expected": "fail 3/2 [not in values, empty]",
+      "actual": "fail 3/2 [not in values, empty]",
+      "ok": true
+    },
+    {
+      "name": "property-sourced mapping is not_evaluable",
+      "expected": "not_evaluable",
+      "actual": "not_evaluable",
+      "ok": true
+    },
+    {
+      "name": "property-sourced mapping notes that exclusion did not run",
+      "expected": "true",
+      "actual": "true",
+      "ok": true
+    },
+    {
+      "name": "a non-evaluable copy-object mapping excludes nothing from another rule",
+      "expected": "3",
+      "actual": "3",
+      "ok": true
+    },
+    {
+      "name": "boolean mode: reference object excluded from another rule's findings",
+      "expected": "pass 2/0, excluded 1 of 3 objects excluded as reference objects",
+      "actual": "pass 2/0, excluded 1 of 3 objects excluded as reference objects",
+      "ok": true
+    },
+    {
+      "name": "codes mode: reference object excluded from another rule's findings",
+      "expected": "pass 2/0, excluded 1 of 3 objects excluded as reference objects",
+      "actual": "pass 2/0, excluded 1 of 3 objects excluded as reference objects",
+      "ok": true
+    },
+    {
+      "name": "sample splits into both kinds",
+      "expected": "6 ids / 4 excluded",
+      "actual": "6 ids / 4 excluded",
+      "ok": true
+    },
+    {
+      "name": "emitted .ids validates",
+      "expected": "valid",
+      "actual": "valid",
+      "ok": true
+    },
+    {
+      "name": "no extended rule leaked into the .ids",
+      "expected": "absent",
+      "actual": "absent",
+      "ok": true
+    },
+    {
+      "name": "no custom namespace in the .ids",
+      "expected": "absent",
+      "actual": "absent",
+      "ok": true
+    },
+    {
+      "name": "abstract class never emitted",
+      "expected": "absent",
+      "actual": "absent",
+      "ok": true
+    },
+    {
+      "name": "minOccurs on <specification> is rejected",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "cardinality on an applicability facet is rejected",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    },
+    {
+      "name": "an ifcVersion outside the enumeration is rejected",
+      "expected": "rejected",
+      "actual": "rejected",
+      "ok": true
+    }
+  ],
+  "excluded": [
+    {
+      "ruleId": "elements-typed",
+      "name": "Physical elements are linked to a type",
+      "code": "not-expressible:element-typed",
+      "reason": "IDS 1.0 has no IFCRELDEFINESBYTYPE in its relations enumeration, so type linkage cannot be a partOf facet"
+    },
+    {
+      "ruleId": "guid-unique",
+      "name": "GlobalId is unique",
+      "code": "not-expressible:unique-attribute",
+      "reason": "IDS 1.0 has no uniqueness or cross-instance operator; a facet asks about one entity at a time"
+    },
+    {
+      "ruleId": "no-types-of-one",
+      "name": "No type is used by a single element",
+      "code": "not-expressible:type-usage-count",
+      "reason": "IDS 1.0 has no cross-instance counting; applicability minOccurs counts the whole selection, not occurrences per type"
+    },
+    {
+      "ruleId": "length-unit-metre",
+      "name": "The length unit is the metre",
+      "code": "not-expressible:model-metadata",
+      "reason": "IfcUnitAssignment, the STEP header and the parse statistics are not reachable by any IDS facet"
+    }
+  ],
+  "includedRuleIds": [
+    "one-site",
+    "elements-named",
+    "elements-in-storey",
+    "storey-in-building",
+    "external-walls-fire-rated",
+    "walls-have-material"
+  ]
+}

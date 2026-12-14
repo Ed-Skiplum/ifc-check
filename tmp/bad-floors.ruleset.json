@@ -1,0 +1,1 @@
+{"formatVersion":1,"name":"bad","ifcVersions":["IFC4"],"storeys":[{"name":"A","elevation":1},{"name":"A","elevation":1},{"name":" B ","elevation":2},{"name":"","elevation":"x"}],"rules":[]}

@@ -1,0 +1,11 @@
+import { readFileSync } from "node:fs";
+import { initSync, IfcModel } from "../vendor/ifcfast-wasm/ifcfast_wasm.js";
+initSync({ module: readFileSync(new URL("../vendor/ifcfast-wasm/ifcfast_wasm_bg.wasm", import.meta.url)) });
+const m = IfcModel.fromBytes(new Uint8Array(readFileSync(process.argv[2])), "x.ifc");
+let n=0; const metas=[];
+m.streamMeshes(250,(meta,pos,idx)=>{ const mm=JSON.parse(meta); if(n++===0) console.log(JSON.stringify(mm[0])); });
+const s = JSON.parse(m.summaryJson());
+console.log(Object.entries(s.tables).map(([k,v])=>`${k}:${v.loaded}/${v.rows} [${v.columns.join(",")}]`).join("\n"));
+const g = JSON.parse(m.graphJson());
+console.log(Object.keys(g)); console.log(JSON.stringify(g.products[0]));
+console.log(JSON.stringify(g.storeys), s.unit_scale, s.length_unit, m.streamShiftJson());
